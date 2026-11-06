@@ -10,3 +10,5 @@ export * from './visibility/regions.js';
 export * from './markdown/parse.js';
 export * from './links/resolve.js';
 export * from './templates/template.js';
+export * from './world/entry-facts.js';
+export * from './world/load.js';
