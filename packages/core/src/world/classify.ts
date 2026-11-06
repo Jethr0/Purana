@@ -8,10 +8,11 @@ export function classifyPath(path: string, settings: WorldSettings): PathKind {
   if (path === 'purana.yaml') return 'settings';
   const segments = path.split('/');
   if (segments.some((s) => s.startsWith('.'))) return 'ignored';
-  if (settings.ignore.length > 0 && picomatch(settings.ignore, { dot: false })(path)) return 'ignored';
-  if (segments.length === 2 && segments[0] === 'templates' && path.endsWith('.yaml')) return 'template';
-  if (/\.md$/i.test(path)) return 'markdown';
+  if (settings.ignore.length > 0 && picomatch(settings.ignore, { dot: false, windows: false })(path)) return 'ignored';
+  if (segments[0] === 'templates') return segments.length === 2 && path.endsWith('.yaml') ? 'template' : 'other';
+  if (segments[0] === 'assets') return 'asset';
   if (segments[0] === 'maps' || segments[0] === 'calendars') return 'ignored';
+  if (/\.md$/i.test(path)) return 'markdown';
   if (/\.(ya?ml|json)$/i.test(path)) return 'other';
   return 'asset';
 }

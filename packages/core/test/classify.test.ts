@@ -10,7 +10,16 @@ describe('classifyPath', () => {
     ['People/Maren Vos.md', 'markdown'], ['generators/coastal-names.md', 'markdown'], ['.obsidian/app.json', 'ignored'],
     ['.purana/index.sqlite', 'ignored'], ['Scratch/a.md', 'ignored'], ['assets/m.webp', 'asset'],
     ['maps/coast.yaml', 'ignored'], ['generators/favourites.yaml', 'other'],
+    ['maps/n.md', 'ignored'], ['calendars/x.md', 'ignored'], ['templates/x.md', 'other'], ['assets/notes.md', 'asset'],
   ])('%s -> %s', (p, k) => expect(classifyPath(p, settingsWithIgnore(['Scratch/**']))).toBe(k));
+});
+
+describe('ignore globs use POSIX semantics on every OS', () => {
+  it('treats backslash as an escape, not a separator', () => {
+    const s = settingsWithIgnore(['we\\*ird.md']);
+    expect(classifyPath('we*ird.md', s)).toBe('ignored');
+    expect(classifyPath('weird.md', s)).toBe('markdown');
+  });
 });
 
 describe('syncConflictPattern', () => {
