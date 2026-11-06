@@ -424,14 +424,14 @@ CREATE TABLE generators (id TEXT PRIMARY KEY, key TEXT NOT NULL, path TEXT NOT N
 CREATE TABLE assets     (path TEXT PRIMARY KEY, media_type TEXT, sha256 TEXT NOT NULL);
 CREATE TABLE problems   (path TEXT NOT NULL, code TEXT NOT NULL, severity TEXT NOT NULL,
                          message TEXT NOT NULL, start_offset INTEGER, data TEXT);
-CREATE VIRTUAL TABLE fts_words   USING fts5(entry_id UNINDEXED, block_ord UNINDEXED, title, aliases, body, fields,
+CREATE VIRTUAL TABLE fts_words   USING fts5(entry_id UNINDEXED, part UNINDEXED, block_ord UNINDEXED, title, aliases, body, fields,
                                             tokenize = 'unicode61 remove_diacritics 2');
-CREATE VIRTUAL TABLE fts_trigram USING fts5(entry_id UNINDEXED, block_ord UNINDEXED, title, aliases, body, fields,
+CREATE VIRTUAL TABLE fts_trigram USING fts5(entry_id UNINDEXED, part UNINDEXED, block_ord UNINDEXED, title, aliases, body, fields,
                                             tokenize = 'trigram');
 -- plus indexes on links(target_id), links(src_id), relations(dst_id), tags(tag), aliases(alias), entries(template)
 ```
 
-- Full-text rows are stored **per visibility region** (`block_ord`), so a projected index (§10) can drop hidden regions without re-tokenising.
+- Full-text rows are stored **per visibility unit**, so a projected index (§10) can drop hidden parts without re-tokenising. `part` is `head` (one row per entry: `title` + `aliases`), `body` (one row per body visibility region, `block_ord` = region, text in `body`) or `field:<key>` (one row per non-empty template field, text in `fields`).
 - `fts_trigram` serves queries containing CJK characters and substring searches; `fts_words` serves everything else.
 - **Public query surface:** query blocks, MCP and (later) plugins may read the views `q_entries`, `q_links`, `q_tags`, `q_aliases`, `q_relations` (= `relations_all`) and the FTS tables. These view names and columns are a documented, versioned interface. Internal tables may change between versions.
 
@@ -472,7 +472,7 @@ Before a write, the change API records `path → expected sha256` in a self-writ
   - **Keep both** — the user's version is saved as `<Title> (conflict YYYY-MM-DD HHmm).md` next to the original, with a **new id** and `visibility: dm`; the disk version stays as it is.
   - **Merge** — a three-way merge (base = loaded version, mine, theirs). Frontmatter merges per key; the body merges per top-level block. Non-overlapping changes merge automatically; overlapping ones are shown side by side for the user to pick. The result is saved as a normal `update` against the current disk hash.
   - **Discard mine** — reload from disk (the user's text is kept in `.purana/recovery/` for 7 days).
-- **Sync-service conflict files** are detected by name patterns — Dropbox `… (… conflicted copy …).md`, Syncthing `….sync-conflict-YYYYMMDD-HHMMSS-XXXXXXX.md`, generic `… (conflict …).md` — and by duplicate id (which also catches iCloud's `Name 2.md`). They are quarantined like duplicate ids (§4.2) and offered in a compare-and-resolve view.
+- **Sync-service conflict files** are detected by name patterns — Dropbox `… (… conflicted copy …).md`, Syncthing `….sync-conflict-YYYYMMDD-HHMMSS-XXXXXXX.md`, generic `… (conflict …).md` — and by duplicate id (which also catches iCloud's `Name 2.md`). A file is **quarantined** (like a duplicate id, §4.2) only when its id duplicates another file's; a name-pattern match alone raises a `file.sync-conflict` warning. (So the app's own "Keep both" copies, which get a new id, are never quarantined.) Both cases are offered in a compare-and-resolve view.
 
 ### 7.5 Transaction journal and undo
 
