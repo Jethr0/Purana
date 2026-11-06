@@ -11,7 +11,7 @@
   "scripts": {
     "test": "vitest run",
     "lint": "eslint .",
-    "typecheck": "pnpm -r --workspace-concurrency=1 exec tsc --noEmit -p tsconfig.test.json && tsc -b packages/core packages/adapter-node packages/cli",
+    "typecheck": "pnpm -r --filter \"./packages/*\" --workspace-concurrency=1 exec tsc --noEmit -p tsconfig.test.json && tsc -b packages/core packages/adapter-node packages/cli",
     "licenses:check": "node scripts/check-licenses.mjs",
     "bench": "echo \"no benchmarks yet\""
   },
