@@ -32,6 +32,7 @@ async function setup(root = '') {
   const d = watcher.watch(root, (e) => events.push(e));
   disposers.push(() => d.dispose());
   await d.ready;
+  await new Promise((r) => setTimeout(r, 150)); // let the native watcher settle after ready
   return { dir, events };
 }
 
