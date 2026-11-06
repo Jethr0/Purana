@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DbConnection } from '@purana/core';
 import { createNodeDatabase, QueryTimeoutError } from '../src/index.js';
@@ -122,7 +122,8 @@ describe('node SQLite adapter', () => {
 
   it('really stops a timed-out query: a standalone process exits on its own', () => {
     const script = join(dir, 'timeout-exit.mjs');
-    const src = fileURLToPath(new URL('../src/database.ts', import.meta.url));
+    // file: URL specifier: a raw absolute path is not a valid import specifier on Windows
+    const src = pathToFileURL(fileURLToPath(new URL('../src/database.ts', import.meta.url))).href;
     writeFileSync(
       script,
       `import { createNodeDatabase, QueryTimeoutError } from ${JSON.stringify(src)};

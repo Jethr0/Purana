@@ -5,7 +5,13 @@ Status: accepted (2026-11-06)
 ## Decision
 
 Use Node's built-in `node:sqlite` (`DatabaseSync`). No native addon and no wasm fallback (`node-sqlite3-wasm`) is needed.
-Read-write connections run in-process with WAL; read-only connections run in a `worker_threads` worker so a runaway query can be killed with `worker.terminate()`.
+Read-write connections run in-process with WAL; read-only connections run in a forked child process (`child_process.fork` of `query-worker`, `execPath: process.execPath`, `ELECTRON_RUN_AS_NODE=1` so it behaves as plain Node when the host is Electron).
+A runaway query is stopped with `SIGKILL` on timeout and a fresh child is started on the next call. `open(..., 'readonly')` waits for a ready/error handshake from the child and rejects if the file cannot be opened; a child that dies while idle is forgotten and respawned on the next query.
+Why not `worker_threads`: `node:sqlite` (Node 24.22) has no interrupt or progress-handler API, and `worker.terminate()` cannot interrupt a native `sqlite3_step` loop (the query kept burning CPU and the host could not exit). A process kill is the only reliable stop.
+
+## Constraints
+
+Packaged Electron builds must keep the `RunAsNode` fuse enabled for this mechanism (the child is started with `ELECTRON_RUN_AS_NODE=1`), or switch the fork to `utilityProcess.fork`.
 
 ## Runtimes tested
 
@@ -14,7 +20,7 @@ Read-write connections run in-process with WAL; read-only connections run in a `
 | Runtime | Node 24.22.2 | Electron 45.2.3 (Chromium 156.0.8078.80), embedded Node 24.22.2 |
 | `SELECT sqlite_version()` | 3.53.4 | 3.53.4 |
 
-Electron was run headless (no BrowserWindow): `main.mjs` forks `checks.mjs` via `utilityProcess.fork`; `pnpm --filter electron-sqlite start` printed `{"ok":true,"failures":[]}` and exited 0.
+All Electron results below come from the child-process design (spike re-run after fix round 1; the earlier worker-era run is superseded). Electron was run headless (no BrowserWindow): `main.mjs` forks `checks.mjs` via `utilityProcess.fork`; `pnpm --filter electron-sqlite start` printed `{"ok":true,"failures":[]}` and exited 0.
 The Electron binary is not fetched by `pnpm install` (build scripts are not run); it was fetched once with `node spikes/electron-sqlite/node_modules/electron/install.js`.
 
 ## Checks (all pass in both runtimes)
@@ -25,7 +31,7 @@ The Electron binary is not fetched by `pnpm install` (build scripts are not run)
 | 2 | JSON1 (`json_extract`) | pass | pass |
 | 3 | WAL on file databases | pass | pass |
 | 4 | Read-only connection rejects writes | pass | pass |
-| 5 | Runaway query terminated with `QueryTimeoutError` within timeout + 1s, connection usable afterwards | pass | pass |
+| 5 | Runaway query: child process SIGKILLed, `QueryTimeoutError` within timeout + 1s, connection usable afterwards (respawned child); a standalone Node process exits on its own after a timeout | pass | pass |
 | 6 | `maxRows` caps returned rows | pass | pass |
 
 ## Findings for later tasks
