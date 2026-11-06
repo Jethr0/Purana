@@ -1,0 +1,17 @@
+LICENSE — PLACEHOLDER
+
+The full license texts will be added before the first code is committed.
+
+Purana is licensed under the GNU Affero General Public License v3.0 or later
+(SPDX: AGPL-3.0-or-later),
+with an additional permission under section 7 of the GNU GPL v3:
+
+  Plugins that interact with Purana only through the published plugin API
+  (the @purana/plugin-api package) may be distributed under any license.
+
+The plugin API package (@purana/plugin-api: types and SDK) is licensed under
+the MIT License, so that plugins never need to import AGPL-licensed code.
+
+All contributions require a Developer Certificate of Origin (DCO) sign-off
+(`git commit -s`). See docs/superpowers/specs/2026-11-06-milestone-1-core-design.md,
+section "License and contribution policy".
