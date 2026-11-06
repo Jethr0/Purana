@@ -4,5 +4,6 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-or-later",
+  "scripts": { "test": "vitest run" },
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }, "./testing": { "types": "./dist/testing/index.d.ts", "default": "./dist/testing/index.js" } }
 }

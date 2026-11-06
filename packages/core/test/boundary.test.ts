@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
-const eslint = new ESLint({ cwd: new URL('../../..', import.meta.url).pathname });
+const eslint = new ESLint({ cwd: fileURLToPath(new URL('../../..', import.meta.url)) });
 
 async function lintAsCore(code: string) {
   const [result] = await eslint.lintText(code, {
-    filePath: new URL('../src/x.ts', import.meta.url).pathname,
+    filePath: fileURLToPath(new URL('../src/x.ts', import.meta.url)),
   });
   return result?.messages ?? [];
 }
