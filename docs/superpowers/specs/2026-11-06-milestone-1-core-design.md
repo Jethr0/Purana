@@ -914,7 +914,7 @@ Performance targets (on a 10,000-entry synthetic world, mid-range laptop): cold 
 
 ### 15.4 Playwright (Electron)
 
-End-to-end flows on macOS, Windows and Linux CI: create world; create entry from template; edit body and fields; external edit with and without unsaved changes (keep both, merge); rename with link rewrite; undo; template migration; generator roll → draft → save; set block visibility via UI; view as player; export with the newly-visible dialog. Each flow also runs an axe accessibility scan.
+End-to-end flows on macOS, Windows and Linux CI: create world; create entry from template; edit body and fields; external edit with and without unsaved changes (keep both, merge); rename with link rewrite; undo; template migration; generator roll → draft → save; set block visibility via UI; view as player; export with the newly-visible dialog. Each flow also runs an axe accessibility scan. Tests locate elements by accessible role and label only (§18.2).
 
 ---
 
@@ -925,6 +925,7 @@ End-to-end flows on macOS, Windows and Linux CI: create world; create entry from
   > As an additional permission, a plugin that interacts with Purana only through the published plugin API (the `@purana/plugin-api` package and the runtime interfaces it describes) is not required to be licensed under the AGPL and may be distributed under any license of its author's choosing.
 
 - `@purana/plugin-api` (from M4) is MIT, so plugins never import AGPL code.
+- Contributed art is CC-BY-SA-4.0 (§18.4).
 - **DCO** from the first commit: every commit carries `Signed-off-by:` (`git commit -s`). A CI check rejects pull requests with unsigned commits. No CLA.
 - `CONTRIBUTING.md` (written in M1): DCO, code style, test requirements (new features need tests; anything touching `project()` needs canary coverage), synthetic-content-only fixtures, and the content rules: no copyrighted game content, no names of commercial books in fixtures, real-world name data must cite its source.
 - Dependencies must be compatible with AGPL-3.0 and installable without native builds. A license check runs in CI.
@@ -944,7 +945,44 @@ End-to-end flows on macOS, Windows and Linux CI: create world; create entry from
 
 ---
 
-## 18. Deferred to later milestones
+## 18. UI changeability and design contributions
+
+The UI in this spec is a **first version, expected to be redesigned**. A UI/UX researcher may run research, make mockups and review everything, and artists may contribute icons, illustrations and themes. The architecture must let all of that happen without touching core, the file format or the leak guarantees.
+
+### 18.1 What is fixed and what is not
+
+- **Fixed (changes need a spec change):** the world file format, the change API, `project()` and the leak checklist (§10.3), and the *behavioural* UI requirements: every item shows its effective audience and why (§10.7); export requires the "newly visible" confirmation (§10.6); conflicts offer keep both and merge (§7.4); nothing is lost (§14); keyboard access, screen-reader support and contrast (§17).
+- **Not fixed:** every layout, screen arrangement, panel placement, navigation pattern, visual style, wording and icon in §8, §10.7, §10.8, §11.4 and §12.1. The descriptions there ("side panel", "toolbar menu", "conflict bar", "badge") say *what the user must be able to do and see*, not how it must look. A redesign may move, merge, rename or restyle any of them, as long as the behavioural requirements still hold.
+
+### 18.2 Architecture rules that keep the UI replaceable
+
+1. **No logic in the UI.** Everything that decides anything (visibility, link resolution, migration, generation, conflict detection, projection) lives in core. `packages/ui` only displays state and sends commands over the typed core API. A full UI rewrite reuses core unchanged.
+2. **Typed UI–core contract.** The renderer talks to core only through one documented, versioned TypeScript interface (`CoreApi`: queries, commands, events). This is the boundary a redesign works against.
+3. **Two layers inside `packages/ui`:**
+   - *Behaviour:* hooks and state (e.g. `useEntry`, `useEffectiveVisibility`, `useGeneratorRoll`) with no markup or styling.
+   - *Views:* React components that render behaviour output. Views can be replaced one by one without touching behaviour.
+4. **Design tokens.** All colours, type scale, spacing, radii, shadows and motion come from a token file (`packages/ui/tokens/`, exported as CSS custom properties). Components never hard-code these values. Light and dark themes are token sets. The export site uses the same tokens, so one visual language covers app and site.
+5. **Icons by name.** Components ask for icons by semantic name (`entry.npc`, `visibility.dm`, `action.generate`) through one icon registry. The initial set uses an open-source icon library under a permissive license (e.g. Lucide, ISC). Contributed art can replace any icon by registering the same name.
+6. **Component workbench.** Storybook (or an equivalent workbench) runs every view with fixture data from the synthetic world generator (§15.1), in light, dark, RTL and CJK variants. Designers can review and compare components in a browser without building Electron or opening a real world.
+7. **Strings outside code.** All wording lives in the locale files (§17), so copy changes never touch components.
+8. **Tests that survive redesign.** Playwright tests (§15.4) find elements by accessible role and label, never by CSS class, DOM structure or position. Visual regression snapshots are informational and are not used to block merges. A redesign changes snapshots and locale strings, not test logic.
+9. **Export themes as data.** The export site's look is a theme (tokens + CSS + optional art assets) that does not change the HTML structure (generated by the same article components). Artists can make export themes without touching code. M1 ships one default theme; more themes are a community contribution (§19).
+
+### 18.3 Where design work lives
+
+- `docs/design/` holds research notes, personas, flows and links to mockups, with one short decision record per accepted redesign (what changed, why, which behavioural requirements it was checked against).
+- `art/` holds contributed art sources (e.g. SVG, layered files) and their exported assets, with `art/CREDITS.md` listing each file, its author and its license.
+
+### 18.4 Art license
+
+- **Contributed art (icons, illustrations, theme art, export site visuals) is licensed CC-BY-SA-4.0**, not AGPL. `art/LICENSE` holds the license text; each file's author is credited in `art/CREDITS.md`.
+- Art contributions need the DCO sign-off like code. An artist may only contribute work they made themselves or that is already under a compatible license (CC-BY-SA-4.0, CC-BY-4.0 or CC0), with the source recorded in `CREDITS.md`.
+- **Exported sites credit the art automatically:** when an export theme includes CC-BY-SA art, the site footer and a `credits.html` page list the artists and the license. The credit covers only the art; the user's own world content in the site stays theirs under whatever terms they choose.
+- No AI-generated art is accepted unless the contributor states it and the art is clearly marked in `CREDITS.md` (the audience includes people who dislike AI; the project must be transparent about it).
+
+---
+
+## 19. Deferred to later milestones
 
 | Item | Milestone |
 |---|---|

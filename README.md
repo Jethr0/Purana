@@ -23,4 +23,4 @@ you can host anywhere.
 
 AGPL-3.0-or-later, with a GPLv3 §7 additional permission that lets plugins using only the
 plugin API use any license. The plugin API package is MIT. Contributions need a DCO
-sign-off. See [LICENSE](LICENSE).
+sign-off. Contributed art (icons, illustrations, themes) is CC-BY-SA-4.0. See [LICENSE](LICENSE).
