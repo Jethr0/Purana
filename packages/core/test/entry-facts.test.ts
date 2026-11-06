@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { defaultSettings, viewerRegistry, parseSettings } from '../src/index.js';
+import { viewerRegistry, parseSettings, parseTemplate } from '../src/index.js';
 import { extractEntryFacts, type EntryContext, type FileMeta } from '../src/world/entry-facts.js';
 import { sampleWorld, testPlatform } from '../src/testing/index.js';
 
@@ -49,7 +49,67 @@ describe('extractEntryFacts', () => {
     expect(g.generatorKey).toBeNull();
   });
 
-  it('defaultSettings is usable', () => {
-    expect(defaultSettings().ignore).toEqual([]);
+  it('malformed entry visibility is an error', async () => {
+    const f = await run('A.md', `---\nid: ${ID}\nvisibility: [nobody]\n---\n`);
+    expect(f.problems.find((p) => p.code === 'visibility.unknown-id')?.severity).toBe('error');
+  });
+
+  const bodyText = (f: Awaited<ReturnType<typeof run>>) => f.fts.filter((r) => r.part === 'body');
+
+  it('FTS: hidden text without blank lines around markers does not leak into wider rows', async () => {
+    const f = await run('A.md', `---\nid: ${ID}\nvisibility: everyone\n---\nPublic line\n%% purana:visible dm %%\nTOPSECRET\n%% /purana:visible %%\nAfter\n`);
+    const rows = bodyText(f);
+    const wide = rows.filter((r) => f.regions[r.blockOrd!]!.audience.has('public'));
+    expect(wide.length).toBeGreaterThan(0);
+    for (const r of wide) {
+      expect(r.body).not.toContain('TOPSECRET');
+      expect(r.body).not.toContain('purana:');
+    }
+    const hidden = rows.filter((r) => r.body.includes('TOPSECRET'));
+    expect(hidden).toHaveLength(1);
+    expect(f.regions[hidden[0]!.blockOrd!]!.audience.size).toBe(0);
+    expect(rows.every((r) => !r.body.includes('purana:'))).toBe(true);
+  });
+
+  it('FTS: nested blocks and list items keep text in the narrowest region', async () => {
+    const f = await run(
+      'A.md',
+      `---\nid: ${ID}\nvisibility: everyone\n---\n- item one\n%% purana:visible party %%\n- party item\n%% purana:visible dm %%\n- dm item\n%% /purana:visible %%\n%% /purana:visible %%\n- last\n`,
+    );
+    for (const r of bodyText(f)) {
+      const aud = f.regions[r.blockOrd!]!.audience;
+      if (r.body.includes('dm item')) expect(aud.size).toBe(0);
+      if (r.body.includes('party item')) expect([...aud].sort()).toEqual(['ana', 'bo']);
+      if (aud.has('public')) {
+        expect(r.body).not.toContain('dm item');
+        expect(r.body).not.toContain('party item');
+      }
+    }
+  });
+
+  it('tags from narrower regions are excluded; same-audience region tags are included', async () => {
+    const f = await run(
+      'A.md',
+      `---\nid: ${ID}\nvisibility: everyone\ntags: [fm]\n---\nopen #opentag\n%% purana:visible dm %%\nhidden #secrettag\n%% /purana:visible %%\n%% purana:visible everyone %%\nagain #sametag\n%% /purana:visible %%\n`,
+    );
+    expect(f.tags).toEqual(['fm', 'opentag', 'sametag']);
+  });
+
+  it('field fts rows render values and skip mismatched fields', async () => {
+    const t = parseTemplate(
+      'thing',
+      `name: Thing\nversion: 1\nfields:\n  - { key: tags_list, kind: list, label: L, of: { kind: text } }\n  - { key: born, kind: date, label: B }\n  - { key: age, kind: number, label: A }\n  - { key: bad, kind: number, label: Bad }\n`,
+    ).template!;
+    const c: EntryContext = { ...ctx, templates: new Map([['thing', t]]) };
+    const f = await run(
+      'A.md',
+      `---\nid: ${ID}\ntemplate: thing\ntags_list: [a, b]\nborn: { text: Year 3 }\nage: 42\nbad: nope\n---\n`,
+      c,
+    );
+    const field = (k: string) => f.fts.find((r) => r.part === `field:${k}`)?.fields;
+    expect(field('tags_list')).toBe('a, b');
+    expect(field('born')).toBe('Year 3');
+    expect(field('age')).toBe('42');
+    expect(field('bad')).toBeUndefined();
   });
 });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { FileNotFoundError, isUlid, type FileStore } from '../src/index.js';
+import { isUlid, type FileStore } from '../src/index.js';
 import { NotAWorldError, scanWorld } from '../src/world/load.js';
 import { memoryFileStore, sampleWorld, testPlatform } from '../src/testing/index.js';
 
@@ -81,6 +81,8 @@ describe('scanWorld', () => {
     expect(scan.quarantined).toHaveLength(1);
     expect(scan.quarantined[0]).toMatchObject({ reason: 'duplicate-id', canonicalPath: MAREN });
     expect(scan.quarantined[0]!.facts.file.path).toBe(COPY);
+    expect(scan.quarantined[0]!.facts.audience.size).toBe(0);
+    expect(scan.quarantined[0]!.facts.regions.every((r) => r.audience.size === 0)).toBe(true);
     const codes = scan.problems.map((p) => p.code);
     expect(codes).toContain('id.duplicate');
     expect(codes).toContain('file.sync-conflict');
@@ -123,7 +125,6 @@ describe('scanWorld', () => {
     };
     const scan = await scanWorld(fs, testPlatform());
     expect(scan.problems.find((p) => p.path === MAREN)?.code).toBe('file.unreadable');
-    expect(FileNotFoundError).toBeDefined();
   });
 
   it('ignored files are never read', async () => {

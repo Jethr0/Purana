@@ -162,6 +162,10 @@ export async function scanWorld(
         message: `Duplicate id ${id}; the canonical file is ${canonical.file.path}.`,
         data: { id, canonicalPath: canonical.file.path },
       });
+      // Defence in depth: a quarantined file is never visible to anyone.
+      const none = new Set<string>();
+      e.audience = none;
+      e.regions = e.regions.map((r) => ({ ...r, audience: none }));
       quarantined.push({ facts: e, reason: 'duplicate-id', canonicalPath: canonical.file.path });
       dropped.add(e);
     }

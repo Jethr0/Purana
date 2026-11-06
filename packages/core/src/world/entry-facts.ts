@@ -158,7 +158,7 @@ export async function extractEntryFacts(
   // Visibility
   let audience: Audience;
   const vis = normaliseVisibility(fm.visibility, ctx.registry);
-  if (vis.problem) add({ code: vis.problem.code, severity: 'warning', message: vis.problem.message });
+  if (vis.problem) add({ code: vis.problem.code, severity: 'error', message: vis.problem.message });
   audience = vis.audience;
   if (!hasId || isGenerator) audience = none;
 
@@ -180,10 +180,24 @@ export async function extractEntryFacts(
     regions.find((r) => offset >= r.start && offset < r.end);
   const links = facts.links.map((l) => ({ ...l, regionOrd: regionAt(l.start)?.ord ?? 0 }));
 
-  // Tags
+  // Per-region parse: text and tags of a region come only from that region's own slice,
+  // so hidden text can never be merged into a wider region by Markdown paragraph joining.
+  const sameSet = (x: Audience, y: Audience) => x.size === y.size && [...x].every((v) => y.has(v));
+  const regionFacts = new Map<number, ReturnType<typeof extractBodyFacts>>();
+  for (const r of regions) {
+    if (r.isMarker) continue;
+    const slice = body.slice(r.start, r.end);
+    regionFacts.set(r.ord, extractBodyFacts(parseBody(slice), slice));
+  }
+
+  // Tags: frontmatter plus inline tags from regions with exactly the entry's audience.
+  const inlineTags: string[] = [];
+  for (const r of regions) {
+    if (!r.isMarker && sameSet(r.audience, audience)) inlineTags.push(...(regionFacts.get(r.ord)?.tags ?? []));
+  }
   const tags: string[] = [];
   const seenTags = new Set<string>();
-  for (const t of [...strList(fm.tags).map((s) => s.replace(/^#/, '')), ...facts.tags]) {
+  for (const t of [...strList(fm.tags).map((s) => s.replace(/^#/, '')), ...inlineTags]) {
     if (t === '' || seenTags.has(t.toLowerCase())) continue;
     seenTags.add(t.toLowerCase());
     tags.push(t);
@@ -237,7 +251,7 @@ export async function extractEntryFacts(
   ];
   for (const r of regions) {
     if (r.isMarker) continue;
-    const runs = facts.text.filter((x) => x.start >= r.start && x.start < r.end).map((x) => x.value);
+    const runs = (regionFacts.get(r.ord)?.text ?? []).map((x) => x.value);
     if (runs.length === 0) continue;
     fts.push({ part: 'body', blockOrd: r.ord, title: '', aliases: '', body: runs.join(' '), fields: '' });
   }
