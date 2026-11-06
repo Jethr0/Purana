@@ -14,8 +14,6 @@ export interface Region {
 const CANDIDATE = /%%\s*\/?\s*purana:/i;
 const OPEN = /^\s*%%\s*purana:visible\s+([a-z0-9-]+(?:\s*,\s*[a-z0-9-]+)*)\s*%%\s*$/;
 const CLOSE = /^\s*%%\s*\/purana:visible\s*%%\s*$/;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const TYPO = /%%.*visible/i;
 
 interface OpenBlock {
   audience: Audience;
@@ -25,6 +23,7 @@ interface OpenBlock {
 /**
  * Splits a body into contiguous audience regions. Every malformed, unclosed or
  * unmatched marker fails closed: everything from it to the end is DM-only.
+ * Markers apply on every line, including inside fenced code (spec 9.4).
  */
 export function parseVisibilityRegions(
   body: string,
@@ -43,12 +42,13 @@ export function parseVisibilityRegions(
   const current = () => stack[stack.length - 1]?.audience ?? entry;
 
   let pos = 0; // start of the pending content region
-  let fence: { ch: string; len: number } | null = null;
   let ls = 0;
   while (ls < body.length) {
-    const nl = body.indexOf('\n', ls);
-    const le = nl === -1 ? body.length : nl + 1;
-    const text = body.slice(ls, nl === -1 ? body.length : nl).replace(/\r$/, '');
+    // A line ends at \r\n, \n or a lone \r; the terminator belongs to the line.
+    let te = ls;
+    while (te < body.length && body[te] !== '\n' && body[te] !== '\r') te++;
+    const le = body[te] === '\r' && body[te + 1] === '\n' ? te + 2 : Math.min(te + 1, body.length);
+    const text = body.slice(ls, te);
 
     // Fail closed from this marker line to the end of the body.
     const failFrom = (code: Problem['code'], message: string) => {
@@ -58,44 +58,36 @@ export function parseVisibilityRegions(
       pos = body.length;
     };
 
-    if (fence) {
-      const m = FENCE.exec(text);
-      if (m && m[1]![0] === fence.ch && m[1]!.length >= fence.len && text.slice(m[0].length).trim() === '') fence = null;
-    } else {
-      const f = FENCE.exec(text);
-      if (f) {
-        fence = { ch: f[1]![0]!, len: f[1]!.length };
-      } else if (CANDIDATE.test(text)) {
-        const open = OPEN.exec(text);
-        if (open) {
-          const ids = open[1]!.split(/\s*,\s*/);
-          const special = ids.length === 1 && (ids[0] === 'dm' || ids[0] === 'everyone');
-          if (!special && (ids.includes('dm') || ids.includes('everyone'))) {
-            failFrom('visibility.malformed-marker', 'Visibility marker value cannot combine "dm"/"everyone" with ids.');
-            return { regions, problems };
-          }
-          const n = normaliseVisibility(special ? ids[0] : ids, reg);
-          if (n.problem) problem('visibility.unknown-id', 'error', n.problem.message, ls);
-          add(pos, ls, current(), false);
-          add(ls, le, none, true);
-          stack.push({ audience: intersect(current(), n.audience), start: ls });
-          pos = le;
-        } else if (CLOSE.test(text)) {
-          if (stack.length === 0) {
-            failFrom('visibility.unmatched-close', 'Closing visibility marker without a matching open.');
-            return { regions, problems };
-          }
-          add(pos, ls, current(), false);
-          add(ls, le, none, true);
-          stack.pop();
-          pos = le;
-        } else {
-          failFrom('visibility.malformed-marker', 'Malformed visibility marker; the rest of the entry is DM-only.');
+    if (CANDIDATE.test(text)) {
+      const open = OPEN.exec(text);
+      if (open) {
+        const ids = open[1]!.split(/\s*,\s*/);
+        const special = ids.length === 1 && (ids[0] === 'dm' || ids[0] === 'everyone');
+        if (!special && (ids.includes('dm') || ids.includes('everyone'))) {
+          failFrom('visibility.malformed-marker', 'Visibility marker value cannot combine "dm"/"everyone" with ids.');
           return { regions, problems };
         }
-      } else if (TYPO.test(text)) {
-        problem('visibility.possible-typo', 'warning', 'Comment mentions "visible" but is not a purana:visible marker.', ls);
+        const n = normaliseVisibility(special ? ids[0] : ids, reg);
+        if (n.problem) problem('visibility.unknown-id', 'error', n.problem.message, ls);
+        add(pos, ls, current(), false);
+        add(ls, le, none, true);
+        stack.push({ audience: intersect(current(), n.audience), start: ls });
+        pos = le;
+      } else if (CLOSE.test(text)) {
+        if (stack.length === 0) {
+          failFrom('visibility.unmatched-close', 'Closing visibility marker without a matching open.');
+          return { regions, problems };
+        }
+        add(pos, ls, current(), false);
+        add(ls, le, none, true);
+        stack.pop();
+        pos = le;
+      } else {
+        failFrom('visibility.malformed-marker', 'Malformed visibility marker; the rest of the entry is DM-only.');
+        return { regions, problems };
       }
+    } else if (text.includes('%%') && /visible/i.test(text)) {
+      problem('visibility.possible-typo', 'warning', 'Comment mentions "visible" but is not a purana:visible marker.', ls);
     }
     ls = le;
   }

@@ -85,7 +85,7 @@ describe('parseVisibilityRegions', () => {
     const body = 'a\n%% purana:visible party %%\nb\n%% purana:visible dm %%\nc\n%% /purana:visible %%\ntail\n';
     const r = parse(body);
     expect(audAt(r.regions, body, 'b')).toEqual([]);
-    expect(audAt(r.regions, body, 'd')).toEqual([]);
+    expect(audAt(r.regions, body, 'tail')).toEqual([]);
     expect(codes(r)).toEqual(['visibility.unclosed-marker']);
     expect(coverage(r.regions)).toEqual([0, body.length]);
   });
@@ -138,36 +138,32 @@ describe('parseVisibilityRegions', () => {
     expect(codes(r)).toEqual(['visibility.malformed-marker']);
   });
 
-  it('ignores markers inside fenced code', () => {
-    for (const fence of ['```', '~~~', '````']) {
-      const body = `${fence}\n%% purana:visible dm %%\n%% /purana:visible %%\n%% purana:oops\n${fence}\n`;
-      const r = parse(body);
-      expect(r.problems).toEqual([]);
-      expect(r.regions).toHaveLength(1);
-      expect([...r.regions[0]!.audience].sort()).toEqual(everyoneList);
-    }
-  });
-
-  it('a shorter or different fence does not close a fence', () => {
-    const body = '````\n```\n~~~\n%% purana:visible dm %%\nx\n````\ny\n%% purana:bad %%\nz\n';
-    const r = parse(body);
-    expect(codes(r)).toEqual(['visibility.malformed-marker']);
-    expect(audAt(r.regions, body, 'x')).toEqual(everyoneList);
-    expect(audAt(r.regions, body, 'z')).toEqual([]);
-  });
-
-  it('an unclosed fence swallows the rest as code', () => {
-    const body = '```\n%% purana:visible dm %%\nx\n';
+  it('applies markers inside fenced code too', () => {
+    const body = '```\n%% purana:visible dm %%\nx\n%% /purana:visible %%\n```\n';
     const r = parse(body);
     expect(r.problems).toEqual([]);
-    expect(audAt(r.regions, body, 'x')).toEqual(everyoneList);
+    expect(audAt(r.regions, body, 'x')).toEqual([]);
   });
 
-  it('a fence indented four spaces is not a fence', () => {
-    const body = '    ```\n%% purana:bad %%\nx\n';
+  it.each([
+    ['backtick in info string', '```` ``` `x` ``` is inline code ````\n%% purana:visible dm %%\nsecret\n%% /purana:visible %%\n'],
+    ['opener with backtick in info', '```a`b\n%% purana:visible dm %%\nsecret\n%% /purana:visible %%\n'],
+    ['fence ended by list item', '- item\n\n  ```\n  code\n- next\n\n%% purana:visible dm %%\nsecret\n%% /purana:visible %%\n'],
+    ['lone CR line endings', 'a\r```\r%% purana:visible dm %%\rsecret\r%% /purana:visible %%\r'],
+  ])('fence trick cannot leak: %s', (_n, body) => {
     const r = parse(body);
-    expect(codes(r)).toEqual(['visibility.malformed-marker']);
-    expect(audAt(r.regions, body, 'x')).toEqual([]);
+    expect(audAt(r.regions, body, 'secret')).toEqual([]);
+  });
+
+  it('lone CR ends a line and is part of the marker region', () => {
+    const body = 'a\r%% purana:visible dm %%\rsecret\r%% /purana:visible %%\rtail\r';
+    const r = parse(body);
+    expect(r.problems).toEqual([]);
+    expect(audAt(r.regions, body, 'a')).toEqual(everyoneList);
+    expect(audAt(r.regions, body, 'secret')).toEqual([]);
+    expect(audAt(r.regions, body, 'tail')).toEqual(everyoneList);
+    expect(body.slice(r.regions[1]!.start, r.regions[1]!.end)).toBe('%% purana:visible dm %%\r');
+    expect(coverage(r.regions)).toEqual([0, body.length]);
   });
 
   it('warns on likely typos', () => {
@@ -178,8 +174,9 @@ describe('parseVisibilityRegions', () => {
     expect([...r.regions[0]!.audience].sort()).toEqual(everyoneList);
   });
 
-  it('does not lint typos inside fenced code', () => {
-    expect(parse('```\n%% visible: party %%\n```\n').problems).toEqual([]);
+  it('lints typos in either order, even inside fences', () => {
+    expect(codes(parse('visible %%\n'))).toEqual(['visibility.possible-typo']);
+    expect(codes(parse('```\n%% visible: party %%\n```\n'))).toEqual(['visibility.possible-typo']);
   });
 
   it('quoted marker fails closed', () => {
