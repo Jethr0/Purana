@@ -5,3 +5,5 @@ export { createUlidFactory, isUlid } from './ids/ulid.js';
 export * from './world/settings.js';
 export * from './world/classify.js';
 export * from './parse/frontmatter.js';
+export * from './visibility/audience.js';
+export * from './visibility/regions.js';
