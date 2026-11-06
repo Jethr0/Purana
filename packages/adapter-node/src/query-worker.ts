@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Runs in a worker_threads worker; owns one read-only connection. Self-contained on purpose:
+// Child process (forked by database.ts) owning one read-only connection. Self-contained on purpose:
 // it is loaded as raw .ts under Vitest (Node type stripping), so it must only use erasable syntax.
 import { DatabaseSync } from 'node:sqlite';
-import { parentPort, workerData } from 'node:worker_threads';
-
-const db = new DatabaseSync(workerData.path as string, { readOnly: true });
 
 type Req = { id: number; sql: string; params: unknown[]; maxRows?: number };
 
-parentPort!.on('message', (req: Req) => {
+const send = process.send!.bind(process) as (m: unknown, cb?: () => void) => void;
+let db: DatabaseSync;
+try {
+  db = new DatabaseSync(process.argv[2]!, { readOnly: true });
+} catch (e) {
+  send({ error: e instanceof Error ? e.message : String(e) }, () => process.exit(1));
+  db = undefined as never;
+}
+process.on('disconnect', () => process.exit(0)); // parent is gone
+send({ ready: true });
+
+process.on('message', (req: Req) => {
   try {
     const stmt = db.prepare(req.sql);
     const rows: unknown[] = [];
@@ -19,8 +27,8 @@ parentPort!.on('message', (req: Req) => {
         if (rows.length >= limit) break;
       }
     }
-    parentPort!.postMessage({ id: req.id, rows });
+    send({ id: req.id, rows });
   } catch (e) {
-    parentPort!.postMessage({ id: req.id, error: e instanceof Error ? e.message : String(e) });
+    send({ id: req.id, error: e instanceof Error ? e.message : String(e) });
   }
 });

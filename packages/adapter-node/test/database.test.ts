@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { DbConnection } from '@purana/core';
 import { createNodeDatabase, QueryTimeoutError } from '../src/index.js';
 
 const db = createNodeDatabase();
@@ -90,5 +93,49 @@ describe('node SQLite adapter', () => {
     ).rejects.toThrow('boom');
     expect(await c.all('SELECT a FROM t')).toEqual([{ a: 1 }]);
     await c.close();
+  });
+
+  it('rejects a readonly open of an unopenable file instead of hanging', async () => {
+    await expect(db.open(join(dir, 'missing.db'), 'readonly')).rejects.toThrow();
+    const notDb = join(dir, 'garbage.db');
+    writeFileSync(notDb, 'this is not a sqlite database, just text padding'.repeat(20));
+    let conn: DbConnection;
+    try {
+      conn = await db.open(notDb, 'readonly');
+    } catch {
+      return; // open may fail eagerly...
+    }
+    await expect(conn.all('SELECT * FROM sqlite_master')).rejects.toThrow(); // ...or on first read
+    await conn.close();
+  });
+
+  it('respawns after the query process dies while idle', async () => {
+    const ro = await db.open(tmpFile, 'readonly');
+    expect(await ro.all('SELECT 1 AS x')).toEqual([{ x: 1 }]);
+    const pid = (ro as unknown as { __pid(): number | undefined }).__pid();
+    expect(pid).toBeTypeOf('number');
+    process.kill(pid!, 'SIGKILL');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await ro.all('SELECT 2 AS x')).toEqual([{ x: 2 }]);
+    await ro.close();
+  });
+
+  it('really stops a timed-out query: a standalone process exits on its own', () => {
+    const script = join(dir, 'timeout-exit.mjs');
+    const src = fileURLToPath(new URL('../src/database.ts', import.meta.url));
+    writeFileSync(
+      script,
+      `import type { DbConnection } from '@purana/core';
+import { createNodeDatabase, QueryTimeoutError } from ${JSON.stringify(src)};
+const ro = await createNodeDatabase().open(${JSON.stringify(tmpFile)}, 'readonly');
+try {
+  await ro.all('WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT count(*) FROM r', [], { timeoutMs: 500 });
+} catch (e) { if (!(e instanceof QueryTimeoutError)) throw e; }
+await ro.close();
+`,
+    );
+    const t0 = Date.now();
+    execFileSync(process.execPath, [script], { timeout: 8000, stdio: 'pipe' });
+    expect(Date.now() - t0).toBeLessThan(6000);
   });
 });

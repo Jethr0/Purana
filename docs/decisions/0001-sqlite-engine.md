@@ -31,4 +31,4 @@ The Electron binary is not fetched by `pnpm install` (build scripts are not run)
 ## Findings for later tasks
 
 - FTS5 `trigram` `MATCH` needs at least 3 characters: `MATCH '港町'` (2 chars) returns no rows. The index still accelerates `LIKE '%港町%'`, so the search layer must use `LIKE` for 1-2 character CJK terms. The spec's check used the 2-char term; it was changed to a 3-char `MATCH` plus an explicit `LIKE` assertion.
-- `timeoutMs` only applies to read-only connections (worker termination). Read-write `all` is synchronous in-process; `maxRows` still applies.
+- `timeoutMs` only applies to read-only connections (child process kill). Read-write `all` is synchronous in-process; `maxRows` still applies.
