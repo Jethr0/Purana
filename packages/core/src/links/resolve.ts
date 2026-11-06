@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import type { RawLink } from '../markdown/parse.js';
+
+export function normaliseKey(s: string): string {
+  return s.normalize('NFC').toLowerCase();
+}
+
+export interface CatalogEntry {
+  id: string;
+  path: string;
+  title: string;
+  aliases: string[];
+}
+
+export interface LinkCatalog {
+  readonly _brand: 'LinkCatalog';
+  /** key (path without .md) -> ids */
+  readonly paths: ReadonlyMap<string, readonly string[]>;
+  readonly titles: ReadonlyMap<string, readonly string[]>;
+  readonly aliases: ReadonlyMap<string, readonly string[]>;
+  /** normalised asset path -> original path */
+  readonly assets: ReadonlyMap<string, string>;
+  /** normalised entry path (with .md) -> id */
+  readonly byPath: ReadonlyMap<string, string>;
+}
+
+export type Resolution =
+  | { status: 'resolved'; id: string }
+  | { status: 'resolved-asset'; path: string }
+  | { status: 'unresolved' }
+  | { status: 'ambiguous'; candidates: string[] };
+
+const stripMd = (p: string): string => p.replace(/\.md$/i, '');
+
+export function linkKeys(e: CatalogEntry): string[] {
+  return [...new Set([stripMd(e.path), e.title, ...e.aliases].map(normaliseKey))];
+}
+
+function add(m: Map<string, Set<string>>, key: string, id: string): void {
+  const set = m.get(key) ?? new Set<string>();
+  set.add(id);
+  m.set(key, set);
+}
+
+const sorted = (m: Map<string, Set<string>>): Map<string, string[]> =>
+  new Map([...m].map(([k, v]) => [k, [...v].sort()]));
+
+export function buildLinkCatalog(entries: Iterable<CatalogEntry>, assets: Iterable<string>): LinkCatalog {
+  const paths = new Map<string, Set<string>>();
+  const titles = new Map<string, Set<string>>();
+  const aliases = new Map<string, Set<string>>();
+  const byPath = new Map<string, string>();
+  for (const e of entries) {
+    add(paths, normaliseKey(stripMd(e.path)), e.id);
+    add(titles, normaliseKey(e.title), e.id);
+    for (const a of e.aliases) add(aliases, normaliseKey(a), e.id);
+    byPath.set(normaliseKey(e.path), e.id);
+  }
+  const assetMap = new Map<string, string>();
+  for (const a of assets) assetMap.set(normaliseKey(a), a);
+  return {
+    _brand: 'LinkCatalog',
+    paths: sorted(paths),
+    titles: sorted(titles),
+    aliases: sorted(aliases),
+    assets: assetMap,
+    byPath,
+  };
+}
+
+function decide(ids: readonly string[] | undefined): Resolution | null {
+  if (!ids || ids.length === 0) return null;
+  const [first] = ids;
+  return ids.length === 1 && first !== undefined
+    ? { status: 'resolved', id: first }
+    : { status: 'ambiguous', candidates: [...ids] };
+}
+
+/** Full-path match first, then Obsidian-style partial path (suffix) match. */
+function resolvePath(path: string, cat: LinkCatalog): Resolution | null {
+  const key = normaliseKey(path);
+  const exact = decide(cat.paths.get(key));
+  if (exact) return exact;
+  const suffix = '/' + key;
+  const ids = new Set<string>();
+  for (const [p, list] of cat.paths) if (p.endsWith(suffix)) for (const id of list) ids.add(id);
+  return decide([...ids].sort());
+}
+
+function resolveAsset(target: string, cat: LinkCatalog): Resolution {
+  const key = normaliseKey(target);
+  const exact = cat.assets.get(key);
+  if (exact !== undefined) return { status: 'resolved-asset', path: exact };
+  const name = key.slice(key.lastIndexOf('/') + 1);
+  const hits: string[] = [];
+  for (const [k, original] of cat.assets) if (k.slice(k.lastIndexOf('/') + 1) === name) hits.push(original);
+  hits.sort();
+  const [only] = hits;
+  if (hits.length === 1 && only !== undefined) return { status: 'resolved-asset', path: only };
+  return hits.length > 1 ? { status: 'ambiguous', candidates: hits } : { status: 'unresolved' };
+}
+
+/** Joins `target` onto the folder of `fromPath`; null if it escapes the world root. */
+function joinRelative(fromPath: string, target: string): string | null {
+  const out = fromPath.split('/').slice(0, -1);
+  for (const seg of target.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length === 0) return null;
+      out.pop();
+    } else out.push(seg);
+  }
+  return out.join('/');
+}
+
+const hasNonMdExtension = (t: string): boolean => {
+  const last = t.slice(t.lastIndexOf('/') + 1);
+  return /\.[^./\s]+$/.test(last) && !/\.md$/i.test(last);
+};
+
+export function resolveLink(link: Pick<RawLink, 'kind' | 'target'>, fromPath: string, cat: LinkCatalog): Resolution {
+  const { kind, target } = link;
+  if (kind === 'mdlink') {
+    const joined = joinRelative(fromPath, target);
+    if (joined === null) return { status: 'unresolved' };
+    if (hasNonMdExtension(joined)) return resolveAsset(joined, cat);
+    return resolvePath(stripMd(joined), cat) ?? { status: 'unresolved' };
+  }
+  if (target === '') {
+    const id = cat.byPath.get(normaliseKey(fromPath));
+    return id === undefined ? { status: 'unresolved' } : { status: 'resolved', id };
+  }
+  if (hasNonMdExtension(target)) return resolveAsset(target, cat);
+  const name = stripMd(target);
+  const key = normaliseKey(name);
+  if (name.includes('/')) return resolvePath(name, cat) ?? { status: 'unresolved' };
+  return (
+    decide(cat.paths.get(key)) ?? decide(cat.titles.get(key)) ?? decide(cat.aliases.get(key)) ?? { status: 'unresolved' }
+  );
+}
