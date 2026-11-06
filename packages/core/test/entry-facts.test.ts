@@ -71,20 +71,46 @@ describe('extractEntryFacts', () => {
     expect(rows.every((r) => !r.body.includes('purana:'))).toBe(true);
   });
 
-  it('FTS: nested blocks and list items keep text in the narrowest region', async () => {
+  it('FTS: marker inside a list item continuation stays in its own region', async () => {
     const f = await run(
       'A.md',
-      `---\nid: ${ID}\nvisibility: everyone\n---\n- item one\n%% purana:visible party %%\n- party item\n%% purana:visible dm %%\n- dm item\n%% /purana:visible %%\n%% /purana:visible %%\n- last\n`,
+      `---\nid: ${ID}\nvisibility: everyone\n---\n- item\n  %% purana:visible dm %%\n  SECRET\n  %% /purana:visible %%\n- last\n`,
     );
-    for (const r of bodyText(f)) {
-      const aud = f.regions[r.blockOrd!]!.audience;
-      if (r.body.includes('dm item')) expect(aud.size).toBe(0);
-      if (r.body.includes('party item')) expect([...aud].sort()).toEqual(['ana', 'bo']);
-      if (aud.has('public')) {
-        expect(r.body).not.toContain('dm item');
-        expect(r.body).not.toContain('party item');
-      }
+    const rows = bodyText(f).filter((r) => r.body.includes('SECRET'));
+    expect(rows).toHaveLength(1);
+    expect(f.regions[rows[0]!.blockOrd!]!.audience.size).toBe(0);
+    expect(bodyText(f).filter((r) => f.regions[r.blockOrd!]!.audience.has('public')).some((r) => r.body.includes('SECRET'))).toBe(false);
+  });
+
+  it('links are extracted per region and never leak hidden label text', async () => {
+    const f = await run(
+      'A.md',
+      `---\nid: ${ID}\nvisibility: everyone\n---\n[lab\n%% purana:visible dm %%\nTOPSECRET\n%% /purana:visible %%\nmore](x.md)\n`,
+    );
+    for (const l of f.links) {
+      expect(l.raw).not.toContain('TOPSECRET');
+      expect(l.label ?? '').not.toContain('TOPSECRET');
     }
+    expect(f.regions.filter((r) => r.audience.has('public')).length).toBeGreaterThan(0);
+  });
+
+  it('a link in a dm block gets that region and a body-relative start', async () => {
+    const f = await run(
+      'A.md',
+      `---\nid: ${ID}\nvisibility: everyone\n---\nopen [[Pub]]\n%% purana:visible dm %%\nhidden [[Hid]]\n%% /purana:visible %%\n`,
+    );
+    const body = `open [[Pub]]\n%% purana:visible dm %%\nhidden [[Hid]]\n%% /purana:visible %%\n`;
+    const hid = f.links.find((l) => l.target === 'Hid')!;
+    expect(f.regions[hid.regionOrd]!.audience.size).toBe(0);
+    expect(body.slice(hid.start, hid.start + hid.raw.length)).toBe(hid.raw);
+    const pub = f.links.find((l) => l.target === 'Pub')!;
+    expect(f.regions[pub.regionOrd]!.audience.has('public')).toBe(true);
+    expect(body.slice(pub.start, pub.start + pub.raw.length)).toBe(pub.raw);
+  });
+
+  it('entry-level malformed visibility value is an error', async () => {
+    const f = await run('A.md', `---\nid: ${ID}\nvisibility: 5\n---\n`);
+    expect(f.problems.find((p) => p.code === 'visibility.malformed-value')?.severity).toBe('error');
   });
 
   it('tags from narrower regions are excluded; same-audience region tags are included', async () => {

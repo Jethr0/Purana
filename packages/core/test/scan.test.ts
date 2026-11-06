@@ -34,6 +34,13 @@ describe('scanWorld', () => {
     expect(scan.problems.filter((p) => p.severity === 'error')).toEqual([]);
   });
 
+  it('sample links: Saltmere links to Maren Vos', async () => {
+    const scan = await scanWorld(memoryFileStore(sampleWorld()), testPlatform());
+    const s = scan.entries.find((e) => e.title === 'Saltmere')!;
+    expect(s.links.map((l) => l.target)).toEqual(['Maren Vos']);
+    expect(s.links[0]!.regionOrd).toBe(s.regions.filter((r) => !r.isMarker).at(-1)!.ord);
+  });
+
   it('generator files are not entries', async () => {
     const scan = await scanWorld(memoryFileStore(sampleWorld()), testPlatform());
     expect(scan.entries.some((e) => e.file.path === 'generators/coastal-names.md')).toBe(false);

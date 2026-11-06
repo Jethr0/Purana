@@ -173,13 +173,6 @@ export async function extractEntryFacts(
   }
   const regions = parsed.regions;
 
-  // Body facts
-  const facts = extractBodyFacts(parseBody(body), body);
-  const regionAt = (offset: number): Region | undefined =>
-    regions.find((r) => !r.isMarker && offset >= r.start && offset < r.end) ??
-    regions.find((r) => offset >= r.start && offset < r.end);
-  const links = facts.links.map((l) => ({ ...l, regionOrd: regionAt(l.start)?.ord ?? 0 }));
-
   // Per-region parse: text and tags of a region come only from that region's own slice,
   // so hidden text can never be merged into a wider region by Markdown paragraph joining.
   const sameSet = (x: Audience, y: Audience) => x.size === y.size && [...x].every((v) => y.has(v));
@@ -188,6 +181,13 @@ export async function extractEntryFacts(
     if (r.isMarker) continue;
     const slice = body.slice(r.start, r.end);
     regionFacts.set(r.ord, extractBodyFacts(parseBody(slice), slice));
+  }
+
+  // Links come from the per-region parse too, so a link never spans a region boundary.
+  const links: EntryFacts['links'] = [];
+  for (const r of regions) {
+    if (r.isMarker) continue;
+    for (const l of regionFacts.get(r.ord)?.links ?? []) links.push({ ...l, start: r.start + l.start, regionOrd: r.ord });
   }
 
   // Tags: frontmatter plus inline tags from regions with exactly the entry's audience.
