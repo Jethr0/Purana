@@ -9,3 +9,4 @@ export * from './visibility/audience.js';
 export * from './visibility/regions.js';
 export * from './markdown/parse.js';
 export * from './links/resolve.js';
+export * from './templates/template.js';
