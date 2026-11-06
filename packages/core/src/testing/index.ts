@@ -48,7 +48,7 @@ export function memoryFileStore(files: Record<string, string | Uint8Array> = {})
   const store = new Map<string, { data: Uint8Array; mtimeMs: number }>();
   let clock = 0;
   const put = (path: string, data: Uint8Array) => store.set(path, { data, mtimeMs: ++clock });
-  for (const [p, v] of Object.entries(files)) put(p, typeof v === 'string' ? encoder.encode(v) : v);
+  for (const [p, v] of Object.entries(files)) put(p, typeof v === 'string' ? encoder.encode(v) : v.slice());
   const info = (path: string, f: { data: Uint8Array; mtimeMs: number }): FileInfo => ({
     path,
     size: f.data.length,
