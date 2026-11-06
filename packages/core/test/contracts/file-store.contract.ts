@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import type { FileInfo, FileStore } from '../../src/adapters.js';
+import { isFileNotFoundError, type FileInfo, type FileStore } from '../../src/adapters.js';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -11,14 +11,13 @@ async function collect(store: FileStore, dir = ''): Promise<FileInfo[]> {
   return out.sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
-/** Matches by name so the suite works across module instances of the error class. */
+/** Uses the realm-safe guard so the suite works across module instances of the error class. */
 async function expectNotFound(p: Promise<unknown>, path: string): Promise<void> {
   const err: unknown = await p.then(
     () => undefined,
     (e: unknown) => e,
   );
-  expect(err).toBeInstanceOf(Error);
-  expect((err as Error).name).toBe('FileNotFoundError');
+  expect(isFileNotFoundError(err)).toBe(true);
   expect((err as { path?: string }).path).toBe(path);
 }
 

@@ -14,6 +14,14 @@ export class FileNotFoundError extends Error {
   }
 }
 
+/**
+ * Realm/package-safe guard: true for FileNotFoundError even when thrown by another
+ * copy of this class (dual-package hazard), where `instanceof` alone would fail.
+ */
+export function isFileNotFoundError(e: unknown): e is FileNotFoundError {
+  return e instanceof FileNotFoundError || (e instanceof Error && e.name === 'FileNotFoundError');
+}
+
 export interface FileStore {
   list(dir: string, opts: { recursive: true }): AsyncIterable<FileInfo>; // path, size, mtimeMs
   read(path: string): Promise<Uint8Array>; // rejects with FileNotFoundError when missing
