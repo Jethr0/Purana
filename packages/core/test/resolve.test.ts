@@ -82,6 +82,30 @@ describe('resolveLink', () => {
   });
 });
 
+describe('fix round 1', () => {
+  const c = buildLinkCatalog(
+    [
+      { id: 'W', path: 'Who/Dr.Who.md', title: 'Dr.Who', aliases: ['Mk.II'] },
+      { id: 'N', path: 'Notes v1.2.md', title: 'Notes v1.2', aliases: [] },
+      { id: 'M', path: 'People/Maren Vos.md', title: 'Maren Vos', aliases: [] },
+    ],
+    ['assets/maren-vos.webp'],
+  );
+  it('dotted titles resolve', () => {
+    expect(resolveLink(wl('Dr.Who'), 'x.md', c)).toEqual({ status: 'resolved', id: 'W' });
+    expect(resolveLink(wl('Notes v1.2'), 'x.md', c)).toEqual({ status: 'resolved', id: 'N' });
+    expect(resolveLink(wl('Who/Dr.Who'), 'x.md', c)).toEqual({ status: 'resolved', id: 'W' });
+    expect(resolveLink(embed('Dr.Who'), 'x.md', c)).toEqual({ status: 'resolved', id: 'W' });
+  });
+  it('dotted alias resolves', () => expect(resolveLink(wl('mk.ii'), 'x.md', c)).toEqual({ status: 'resolved', id: 'W' }));
+  it('asset embed still wins', () => expect(resolveLink(embed('maren-vos.webp'), 'x.md', c)).toEqual({ status: 'resolved-asset', path: 'assets/maren-vos.webp' }));
+  it('matching neither is unresolved', () => expect(resolveLink(wl('Nope.v2'), 'x.md', c)).toEqual({ status: 'unresolved' }));
+  it('mdlink does not suffix-match', () => expect(resolveLink(md('Maren Vos.md'), 'index.md', c)).toEqual({ status: 'unresolved' }));
+  it('root-relative mdlink resolves from any folder', () => {
+    expect(resolveLink(md('/People/Maren Vos.md'), 'a/b/c.md', c)).toEqual({ status: 'resolved', id: 'M' });
+  });
+});
+
 describe('linkKeys', () => {
   it('returns deduplicated normalised keys', () => {
     expect(linkKeys({ id: 'a', path: 'People/Maren.md', title: 'Maren', aliases: ['MAREN', 'The Widow'] })).toEqual([

@@ -100,9 +100,9 @@ function resolveAsset(target: string, cat: LinkCatalog): Resolution {
   return hits.length > 1 ? { status: 'ambiguous', candidates: hits } : { status: 'unresolved' };
 }
 
-/** Joins `target` onto the folder of `fromPath`; null if it escapes the world root. */
+/** Joins `target` onto the folder of `fromPath` (or the world root if it starts with `/`); null if it escapes the root. */
 function joinRelative(fromPath: string, target: string): string | null {
-  const out = fromPath.split('/').slice(0, -1);
+  const out = target.startsWith('/') ? [] : fromPath.split('/').slice(0, -1);
   for (const seg of target.split('/')) {
     if (seg === '' || seg === '.') continue;
     if (seg === '..') {
@@ -118,19 +118,29 @@ const hasNonMdExtension = (t: string): boolean => {
   return /\.[^./\s]+$/.test(last) && !/\.md$/i.test(last);
 };
 
+/** Non-.md extension: asset lookup decides unless it finds nothing (the target may be a dotted title). */
+function assetFirst(target: string, cat: LinkCatalog): Resolution | null {
+  if (!hasNonMdExtension(target)) return null;
+  const r = resolveAsset(target, cat);
+  return r.status === 'unresolved' ? null : r;
+}
+
 export function resolveLink(link: Pick<RawLink, 'kind' | 'target'>, fromPath: string, cat: LinkCatalog): Resolution {
   const { kind, target } = link;
   if (kind === 'mdlink') {
     const joined = joinRelative(fromPath, target);
     if (joined === null) return { status: 'unresolved' };
-    if (hasNonMdExtension(joined)) return resolveAsset(joined, cat);
-    return resolvePath(stripMd(joined), cat) ?? { status: 'unresolved' };
+    const asset = assetFirst(joined, cat);
+    if (asset) return asset;
+    // Exact relative path only: a broken relative link must not bind to another file.
+    return decide(cat.paths.get(normaliseKey(stripMd(joined)))) ?? { status: 'unresolved' };
   }
   if (target === '') {
     const id = cat.byPath.get(normaliseKey(fromPath));
     return id === undefined ? { status: 'unresolved' } : { status: 'resolved', id };
   }
-  if (hasNonMdExtension(target)) return resolveAsset(target, cat);
+  const asset = assetFirst(target, cat);
+  if (asset) return asset;
   const name = stripMd(target);
   const key = normaliseKey(name);
   if (name.includes('/')) return resolvePath(name, cat) ?? { status: 'unresolved' };
