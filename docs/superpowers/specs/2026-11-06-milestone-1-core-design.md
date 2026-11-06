@@ -608,7 +608,7 @@ VALUE := "dm" | "everyone" | id ( WS? "," WS? id )*      ; id := [a-z0-9-]+
 Rules:
 
 - Blocks nest. Each block's audience is intersected with its parent's.
-- Markers inside fenced code blocks are code, not markers.
+- Markers apply on every line, **including inside fenced code blocks**. Purana does not try to decide what is code, because any disagreement with the renderer (unusual fences, fences ended by their list item, unusual line endings) would let a real marker be ignored and hidden text leak. The cost: marker syntax cannot be shown literally in an entry; written out, it either hides that part or (if unbalanced) stops exports until fixed. Line endings `\r\n`, `\n` and a lone `\r` all end a line.
 - **Malformed** = any line containing `%%` followed (after optional whitespace and `/`) by `purana:` that does not match the grammar; an unmatched close; or an open with no close before end of file. On a malformed marker: everything from that marker to the end of the file is `dm`, a problem is raised, and **every export stops with an error** until it is fixed (§10.5).
 - A visibility value with unknown ids makes that block `dm` and also stops exports.
 - Lint (warning only, does not stop export): `%%` comments that contain the word "visible" but no `purana:` prefix (likely typos).

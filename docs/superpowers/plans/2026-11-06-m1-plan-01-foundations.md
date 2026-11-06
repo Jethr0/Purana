@@ -334,7 +334,7 @@ The security-critical primitives of §9. Plan 3 builds `project()` on them.
   - `intersect(a: Audience, b: Audience): Audience`.
   - `interface Region { ord: number; start: number; end: number; audience: Audience; isMarker: boolean }`; `parseVisibilityRegions(body: string, entry: Audience, reg: ViewerRegistry): { regions: Region[]; problems: Problem[] }` — regions partition `[0, body.length)` in order; marker lines are their own regions with `isMarker: true` and audience ∅; `Problem.path` is `''` (the caller fills it).
 
-Marker grammar exactly as §9.4: open `^\s*%%\s*purana:visible\s+(VALUE)\s*%%\s*$`, close `^\s*%%\s*\/purana:visible\s*%%\s*$`, `VALUE` = `dm` | `everyone` | ids `[a-z0-9-]+` separated by `\s*,\s*`. A line is a *candidate* if it matches `/%%\s*\/?\s*purana:/i`. Fenced code (lines whose first non-space chars, at most 3 spaces in, are ` ``` ` or `~~~`, closed by the same char with at least the same length) is skipped entirely.
+Marker grammar exactly as §9.4: open `^\s*%%\s*purana:visible\s+(VALUE)\s*%%\s*$`, close `^\s*%%\s*\/purana:visible\s*%%\s*$`, `VALUE` = `dm` | `everyone` | ids `[a-z0-9-]+` separated by `\s*,\s*`. A line is a *candidate* if it matches `/%%\s*\/?\s*purana:/i`. Markers apply on every line, including inside fenced code (amended during execution: fence tracking was a leak path — see spec §9.4); lines end at `\r\n`, `\n` or a lone `\r`.
 
 - [ ] **Step 1: Write failing tests.**
 
@@ -377,7 +377,7 @@ it('malformed marker makes the rest DM-only', () => {
 it('unclosed open → rest DM-only + error', () => { /* code visibility.unclosed-marker */ });
 it('unmatched close → rest DM-only + error', () => { /* code visibility.unmatched-close */ });
 it('unknown id in marker → block DM-only + error', () => { /* code visibility.unknown-id */ });
-it('ignores markers inside fenced code', () => { /* ```\n%% purana:visible dm %%\n``` → one region, no problems */ });
+it('applies markers inside fenced code too', () => { /* ```\n%% purana:visible dm %%\nx\n%% /purana:visible %%\n``` → x DM-only */ });
 it('warns on likely typos', () => expect(codes(parse('%% visible: party %%\n'))).toEqual(['visibility.possible-typo']));
 it('quoted marker fails closed', () => { // Review Focus 4
   const body = 'a\n> %% purana:visible dm %%\nsecret\n';
