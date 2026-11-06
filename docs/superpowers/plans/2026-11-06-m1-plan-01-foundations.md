@@ -199,7 +199,7 @@ Settles the "SQLite selection" gate in §2.3 before anything depends on it.
 
 **Interfaces:**
 - Consumes: `Database`, `DbConnection` from Task 2.
-- Produces: `createNodeDatabase(opts?: { rootDir?: string }): Database` from `@purana/adapter-node`. Relative paths passed to `open` resolve against `rootDir`. `readwrite` connections run in-process and enable WAL (`PRAGMA journal_mode=WAL`). `readonly` connections run in a `worker_threads` worker; `all(sql, params, { timeoutMs, maxRows })` terminates the worker when `timeoutMs` elapses and rejects with `QueryTimeoutError` (exported), then a fresh worker is started for the next call. `maxRows` stops iteration and returns the first `maxRows` rows.
+- Produces: `createNodeDatabase(opts?: { rootDir?: string }): Database` from `@purana/adapter-node`. Relative paths passed to `open` resolve against `rootDir`. `readwrite` connections run in-process and enable WAL (`PRAGMA journal_mode=WAL`). `readonly` connections run in a forked child process (`process.execPath` + `ELECTRON_RUN_AS_NODE=1`; amended during execution because `worker.terminate()` cannot interrupt a native SQLite step — see `docs/decisions/0001-sqlite-engine.md`); `all(sql, params, { timeoutMs, maxRows })` SIGKILLs the child when `timeoutMs` elapses and rejects with `QueryTimeoutError` (exported), then a fresh child is started for the next call. `maxRows` stops iteration and returns the first `maxRows` rows.
 
 - [ ] **Step 1: Write failing tests** (all must pass under plain Node):
 
