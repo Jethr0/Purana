@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createNodeDatabase } from '../../adapter-node/src/index.js';
 import { memoryFileStore, sampleWorld, testPlatform } from '../src/testing/index.js';
-import { openIndex, SCHEMA_VERSION } from '../src/index.js';
+import { openIndex, SCHEMA_VERSION, type Database } from '../src/index.js';
 
 const open = async (files: Record<string, string | Uint8Array> = sampleWorld()) => {
   const idx = await openIndex({
@@ -112,5 +115,89 @@ describe('index build', () => {
     expect(await c.all(`SELECT 1 FROM entries WHERE path='People/Zed Clone.md'`)).toEqual([]);
     expect(await c.all(`SELECT 1 FROM fts_words WHERE fts_words MATCH 'zzquarantined'`)).toEqual([]);
     expect((await idx.problems()).some((p) => p.code === 'id.duplicate')).toBe(true);
+  });
+});
+
+describe('index robustness', () => {
+  it('leaves files.entry_id NULL for entries without an id', async () => {
+    const idx = await open({ ...sampleWorld(), 'Notes/Noid.md': 'no frontmatter id\n' });
+    const c = idx.connection();
+    expect(await c.all(`SELECT kind, entry_id FROM files WHERE path='Notes/Noid.md'`)).toEqual([
+      { kind: 'entry', entry_id: null },
+    ]);
+    expect(await c.all(`SELECT has_id FROM entries WHERE path='Notes/Noid.md'`)).toEqual([{ has_id: 0 }]);
+  });
+
+  it('drops and rebuilds on schema version mismatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'purana-idx-'));
+    try {
+      const path = join(dir, 'index.sqlite');
+      const db = createNodeDatabase();
+      const deps = { fs: memoryFileStore(sampleWorld()), db, platform: testPlatform(), indexPath: path };
+      const first = await openIndex(deps);
+      await first.rebuild();
+      await first.close();
+
+      const raw = await db.open(path, 'readwrite');
+      await raw.run(`UPDATE meta SET value='0' WHERE key='schema_version'`);
+      await raw.exec(`CREATE VIEW stale_view AS SELECT 1 AS x`);
+      await raw.exec(`CREATE TABLE stale_table (x)`);
+      await raw.close();
+
+      const idx = await openIndex(deps);
+      const c = idx.connection();
+      expect(await c.all(`SELECT name FROM sqlite_master WHERE name LIKE 'stale%'`)).toEqual([]);
+      await idx.rebuild();
+      expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: '1' }]);
+      for (const t of ['fts_words', 'fts_trigram']) {
+        const names = await c.all<{ name: string }>(
+          `SELECT name FROM sqlite_master WHERE name = ? OR name LIKE ? ESCAPE '\\' ORDER BY name`,
+          [t, `${t}\\_%` ],
+        );
+        const dup = new Set(names.map((n) => n.name));
+        expect(dup.size).toBe(names.length);
+        expect(names.map((n) => n.name)).toContain(t);
+        expect(names.map((n) => n.name)).toContain(`${t}_data`);
+      }
+      expect(await c.all(`SELECT title FROM q_entries ORDER BY title`)).toHaveLength(3);
+      await idx.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the previous index when a rebuild fails midway', async () => {
+    const inner = createNodeDatabase();
+    let failAt = Infinity;
+    let inserts = 0;
+    // Seam: a Database wrapper whose connection's run() throws on the Nth INSERT.
+    const db: Database = {
+      async open(path, mode) {
+        const real = await inner.open(path, mode);
+        return {
+          exec: (s) => real.exec(s),
+          all: (s, p, o) => real.all(s, p, o),
+          transaction: (fn) => real.transaction(fn),
+          close: () => real.close(),
+          run(s, p) {
+            if (/^\s*INSERT/i.test(s) && ++inserts >= failAt) return Promise.reject(new Error('boom'));
+            return real.run(s, p);
+          },
+        };
+      },
+    };
+    const idx = await openIndex({ fs: memoryFileStore(sampleWorld()), db, platform: testPlatform(), indexPath: ':memory:' });
+    await idx.rebuild();
+    const c = idx.connection();
+    const hits = () => c.all(`SELECT entry_id FROM fts_words WHERE fts_words MATCH 'harbourmaster'`);
+    expect(await hits()).toHaveLength(1);
+
+    inserts = 0;
+    failAt = 40; // partway through the second write
+    await expect(idx.rebuild()).rejects.toThrow('boom');
+    expect(inserts).toBeGreaterThanOrEqual(40);
+    expect(await c.all(`SELECT COUNT(*) AS n FROM entries`)).toEqual([{ n: 3 }]);
+    expect(await hits()).toHaveLength(1);
+    expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: '1' }]);
   });
 });

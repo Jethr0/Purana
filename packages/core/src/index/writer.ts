@@ -38,7 +38,7 @@ export async function writeScan(
 
     // files
     const generatorPaths = new Set(scan.generators.map((g) => g.file.path));
-    const entryIds = new Map(scan.entries.map((e) => [e.file.path, e.id]));
+    const entryIds = new Map(scan.entries.filter((e) => e.hasId).map((e) => [e.file.path, e.id]));
     for (const f of scan.files) {
       const kind = generatorPaths.has(f.path) ? 'generator' : fileKind(f.kind);
       await c.run(`INSERT INTO files (path, kind, size, mtime_ms, sha256, entry_id) VALUES (?,?,?,?,?,?)`, [

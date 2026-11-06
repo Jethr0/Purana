@@ -69,20 +69,22 @@ CREATE VIEW q_aliases AS SELECT entry_id, alias FROM aliases;
 CREATE VIEW q_relations AS SELECT * FROM relations_all;
 `;
 
+const q = (name: string): string => '"' + name.replace(/"/g, '""') + '"';
+
 /** Drops every table, view and virtual table (including FTS shadow tables). */
 export async function dropSchema(c: DbConnection): Promise<void> {
   const objs = await c.all<{ name: string; type: string }>(
     `SELECT name, type FROM sqlite_master WHERE type IN ('view','table') AND name NOT LIKE 'sqlite_%'`,
   );
-  for (const o of objs.filter((x) => x.type === 'view')) await c.exec(`DROP VIEW IF EXISTS "${o.name}"`);
+  for (const o of objs.filter((x) => x.type === 'view')) await c.exec(`DROP VIEW IF EXISTS ${q(o.name)}`);
   // Virtual tables first; their shadow tables disappear with them.
   for (const o of objs.filter((x) => x.type === 'table' && x.name.startsWith('fts_'))) {
-    await c.exec(`DROP TABLE IF EXISTS "${o.name}"`);
+    await c.exec(`DROP TABLE IF EXISTS ${q(o.name)}`);
   }
   const rest = await c.all<{ name: string }>(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
   );
-  for (const o of rest) await c.exec(`DROP TABLE IF EXISTS "${o.name}"`);
+  for (const o of rest) await c.exec(`DROP TABLE IF EXISTS ${q(o.name)}`);
 }
 
 export async function applySchema(c: DbConnection): Promise<void> {
