@@ -432,6 +432,7 @@ CREATE VIRTUAL TABLE fts_trigram USING fts5(entry_id UNINDEXED, part UNINDEXED, 
 ```
 
 - Full-text rows are stored **per visibility unit**, so a projected index (§10) can drop hidden parts without re-tokenising. `part` is `head` (one row per entry: `title` + `aliases`), `body` (one row per body visibility region, `block_ord` = region, text in `body`) or `field:<key>` (one row per non-empty template field, text in `fields`).
+- Body text and inline tags are extracted **per visibility region**, by parsing each region's text on its own, so markdown that would join lines across a marker (a paragraph with no blank line around the marker) can never carry hidden text into a wider region. Inline tags count as entry tags (the `tags` table) only when they sit in a region whose audience equals the entry's; tags in narrower regions are not indexed as entry tags.
 - `fts_trigram` serves queries containing CJK characters and substring searches; `fts_words` serves everything else.
 - **Public query surface:** query blocks, MCP and (later) plugins may read the views `q_entries`, `q_links`, `q_tags`, `q_aliases`, `q_relations` (= `relations_all`) and the FTS tables. These view names and columns are a documented, versioned interface. Internal tables may change between versions.
 
