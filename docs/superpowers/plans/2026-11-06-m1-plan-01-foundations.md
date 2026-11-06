@@ -32,6 +32,7 @@ Each plan ends in working, tested software. Later plans are written after the pr
 - TypeScript `strict: true`; ESM only.
 - Supported platforms: macOS, Windows, Linux — CI runs tests on all three.
 - Every commit carries `Signed-off-by:` (`git commit -s`) (§16).
+- Every new source file starts with `// SPDX-License-Identifier: AGPL-3.0-or-later` (`MIT` in `@purana/plugin-api`) (§16, `AGENTS.md`).
 - Dependencies must be AGPL-3.0-compatible; CI license check (§16).
 - Test fixtures are synthetic only (§15.1). Sample world name: *The Shattered Coast*.
 - Visibility fails closed: absent / malformed / unknown-id → audience ∅ (DM only) (§9.1).
@@ -99,7 +100,8 @@ bench/index-10k.bench.ts
 **Files:**
 - Create: `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `eslint.config.js`, `vitest.workspace.ts`, `.gitignore` (add `node_modules/`, `dist/`, `coverage/`)
 - Create: `packages/core/{package.json,tsconfig.json,src/index.ts,src/globals.d.ts}`, `packages/adapter-node/{package.json,tsconfig.json,src/index.ts}`, `packages/cli/{package.json,tsconfig.json,src/main.ts}`
-- Create: `.github/workflows/ci.yml`, `.github/workflows/dco.yml`, `scripts/check-licenses.mjs`, `CONTRIBUTING.md`
+- Create: `.github/workflows/ci.yml`, `.github/workflows/dco.yml`, `scripts/check-licenses.mjs`
+- Modify: `CONTRIBUTING.md`, `AGENTS.md` (only if a command name differs from what they list)
 - Test: `packages/core/test/boundary.test.ts`
 
 **Interfaces:**
@@ -133,7 +135,7 @@ it('allows pure imports', async () => {
   - `ci.yml`: on push/PR, matrix `ubuntu-latest`, `macos-latest`, `windows-latest`; steps: checkout, setup Node 24, pnpm install `--frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm licenses:check` (ubuntu only). A separate non-blocking job `bench` (ubuntu, `continue-on-error: true`) runs `pnpm bench` (added in Task 13).
   - `dco.yml`: on PR, fail if any commit in the PR lacks a `Signed-off-by:` line matching its author email (`git log --format='%ae%n%b' base..head` check in a shell step).
   - `scripts/check-licenses.mjs`: runs `pnpm licenses list --json --prod`, fails listing any package whose license is not in the allowlist `MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, CC0-1.0, Unlicense, Python-2.0, MPL-2.0, LGPL-3.0-or-later, AGPL-3.0-or-later, GPL-3.0-or-later, CC-BY-4.0`.
-  - `CONTRIBUTING.md`: the content rules from §16 (DCO with `git commit -s`, tests required, changes touching `project()` need canary coverage, synthetic fixtures only, no copyrighted game content, no names of commercial books in fixtures, real-world name data must cite sources) and §18.4 (art under CC-BY-SA-4.0, credits in `art/CREDITS.md`, AI-generated art must be declared).
+  - `CONTRIBUTING.md`, `AGENTS.md` and `REVIEW.md` already exist. Check that the commands they list (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm licenses:check`, `pnpm bench`) match the root scripts. Update the docs if a name differs.
 
 - [ ] **Step 7: Verify.** Run `pnpm install && pnpm lint && pnpm typecheck && pnpm test && pnpm licenses:check` — Expected: all exit 0.
 

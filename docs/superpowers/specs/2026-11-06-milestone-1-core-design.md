@@ -926,8 +926,10 @@ End-to-end flows on macOS, Windows and Linux CI: create world; create entry from
 
 - `@purana/plugin-api` (from M4) is MIT, so plugins never import AGPL code.
 - Contributed art is CC-BY-SA-4.0 (§18.4).
+- Every source file starts with an SPDX header: `// SPDX-License-Identifier: AGPL-3.0-or-later`, or `MIT` in `@purana/plugin-api`.
+- Repository guidance: `AGENTS.md` (rules for AI coding tools), `REVIEW.md` (PR checklist), `CONTRIBUTING.md` (human contributors).
 - **DCO** from the first commit: every commit carries `Signed-off-by:` (`git commit -s`). A CI check rejects pull requests with unsigned commits. No CLA.
-- `CONTRIBUTING.md` (written in M1): DCO, code style, test requirements (new features need tests; anything touching `project()` needs canary coverage), synthetic-content-only fixtures, and the content rules: no copyrighted game content, no names of commercial books in fixtures, real-world name data must cite its source.
+- `CONTRIBUTING.md`: DCO, code style, test requirements (new features need tests; anything touching `project()` needs canary coverage), synthetic-content-only fixtures, and the content rules: no copyrighted game content, no names of commercial books in fixtures, real-world name data must cite its source.
 - Dependencies must be compatible with AGPL-3.0 and installable without native builds. A license check runs in CI.
 
 ---
