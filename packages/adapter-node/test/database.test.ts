@@ -125,8 +125,7 @@ describe('node SQLite adapter', () => {
     const src = fileURLToPath(new URL('../src/database.ts', import.meta.url));
     writeFileSync(
       script,
-      `import type { DbConnection } from '@purana/core';
-import { createNodeDatabase, QueryTimeoutError } from ${JSON.stringify(src)};
+      `import { createNodeDatabase, QueryTimeoutError } from ${JSON.stringify(src)};
 const ro = await createNodeDatabase().open(${JSON.stringify(tmpFile)}, 'readonly');
 try {
   await ro.all('WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT count(*) FROM r', [], { timeoutMs: 500 });
