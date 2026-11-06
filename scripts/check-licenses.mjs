@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { spawnSync } from 'node:child_process';
+
+const ALLOWED = new Set([
+  'MIT',
+  'ISC',
+  'BSD-2-Clause',
+  'BSD-3-Clause',
+  'Apache-2.0',
+  '0BSD',
+  'BlueOak-1.0.0',
+  'CC0-1.0',
+  'Unlicense',
+  'Python-2.0',
+  'MPL-2.0',
+  'LGPL-3.0-or-later',
+  'AGPL-3.0-or-later',
+  'GPL-3.0-or-later',
+  'CC-BY-4.0',
+]);
+
+const run = spawnSync('pnpm licenses list --json --prod', {
+  encoding: 'utf8',
+  shell: true,
+  maxBuffer: 64 * 1024 * 1024,
+});
+if (run.status !== 0) {
+  console.error(run.stderr || run.stdout);
+  process.exit(run.status ?? 1);
+}
+
+const text = run.stdout.trim();
+// pnpm groups packages by license: { "MIT": [{ name, versions, ... }], ... }
+const byLicense = text === '' ? {} : JSON.parse(text);
+const offenders = [];
+for (const [license, pkgs] of Object.entries(byLicense)) {
+  if (ALLOWED.has(license)) continue;
+  for (const pkg of pkgs) offenders.push(`${pkg.name}@${(pkg.versions ?? []).join(',')}: ${license}`);
+}
+
+if (offenders.length > 0) {
+  console.error('Packages with licenses outside the allowlist:');
+  for (const line of offenders) console.error(`  ${line}`);
+  process.exit(1);
+}
+console.log('License check passed.');
