@@ -408,6 +408,7 @@ CREATE TABLE links (
   src_id TEXT NOT NULL, block_ord INTEGER,        -- which visibility region the link sits in
   kind TEXT NOT NULL,                             -- wikilink | embed | mdlink
   raw TEXT NOT NULL, target_id TEXT,              -- null when unresolved or ambiguous
+  target_key TEXT NOT NULL,                       -- normalised lookup key, used to re-resolve only affected links
   status TEXT NOT NULL,                           -- resolved | unresolved | ambiguous
   start_offset INTEGER NOT NULL
 );
@@ -428,7 +429,8 @@ CREATE VIRTUAL TABLE fts_words   USING fts5(entry_id UNINDEXED, part UNINDEXED, 
                                             tokenize = 'unicode61 remove_diacritics 2');
 CREATE VIRTUAL TABLE fts_trigram USING fts5(entry_id UNINDEXED, part UNINDEXED, block_ord UNINDEXED, title, aliases, body, fields,
                                             tokenize = 'trigram');
--- plus indexes on links(target_id), links(src_id), relations(dst_id), tags(tag), aliases(alias), entries(template)
+-- plus indexes on links(target_id), links(src_id), links(target_key), relations(dst_id), relations(src_id), tags(tag), tags(entry_id),
+--   aliases(alias), aliases(entry_id), entries(template), problems(path)
 ```
 
 - Full-text rows are stored **per visibility unit**, so a projected index (§10) can drop hidden parts without re-tokenising. `part` is `head` (one row per entry: `title` + `aliases`), `body` (one row per body visibility region, `block_ord` = region, text in `body`) or `field:<key>` (one row per non-empty template field, text in `fields`).
