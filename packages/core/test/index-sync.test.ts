@@ -210,6 +210,32 @@ describe('incremental sync', () => {
     expect((await freshDump(fs)).entries).toContainEqual(expect.objectContaining({ path: 'People/A Maren.md' }));
   });
 
+  it('full rebuilds keep the indexed canonical file of a duplicate id (settings change and explicit)', async () => {
+    const { fs, idx, c } = await setup();
+    const maren = fs.snapshot()['People/Maren Vos.md']!;
+    expect(maren).toContain('visibility: [party]');
+    // Sorts first and is public: a rebuild without the known paths would make it canonical.
+    await write(fs, 'People/A Maren.md', maren.replace('visibility: [party]', 'visibility: everyone'));
+    const gen = fs.snapshot()['generators/coastal-names.md']!;
+    await write(fs, 'generators/a-names.md', gen);
+    await idx.sync();
+    const canonical = async () => {
+      expect(await c.all(`SELECT path, visibility FROM entries WHERE id=?`, [MAREN])).toEqual([
+        { path: 'People/Maren Vos.md', visibility: '["ana","bo"]' },
+      ]);
+      expect(await c.all(`SELECT path FROM generators`)).toEqual([{ path: 'generators/coastal-names.md' }]);
+      expect(await c.all(`SELECT entry_id FROM files WHERE path='People/A Maren.md'`)).toEqual([{ entry_id: null }]);
+    };
+    await canonical();
+
+    await edit(fs, 'purana.yaml', 'name: The Shattered Coast', 'name: The Broken Coast');
+    expect((await idx.sync()).rebuilt).toBe(true);
+    await canonical();
+
+    expect((await idx.rebuild()).rebuilt).toBe(true);
+    await canonical();
+  });
+
   it('promotes a quarantined copy when the canonical entry is removed', async () => {
     const { fs, idx, c } = await setup();
     const maren = fs.snapshot()['People/Maren Vos.md']!;

@@ -78,8 +78,24 @@ export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
     return run;
   };
 
+  /**
+   * Canonical path per id (entries and generators) from the current index, so a full rebuild keeps the
+   * same canonical file of a duplicate id (spec 4.2). Empty when the index has no valid rows.
+   */
+  const knownPaths = async (): Promise<Map<string, string>> => {
+    const known = new Map<string, string>();
+    const v = await c.all<{ value: string }>(`SELECT value FROM meta WHERE key='schema_version'`);
+    if (v[0]?.value !== SCHEMA_VERSION) return known;
+    const rows = await c.all<{ id: string; path: string }>(
+      `SELECT id, path FROM entries UNION ALL SELECT id, path FROM generators`,
+    );
+    for (const r of rows) known.set(r.id, r.path);
+    return known;
+  };
+
   const rebuild = async (): Promise<SyncReport> => {
-    const scan = await scanWorld(fs, platform);
+    const known = await knownPaths();
+    const scan = await scanWorld(fs, platform, { knownPathForId: (id) => known.get(id) });
     const problems = await writeScan(c, scan, {
       schemaVersion: SCHEMA_VERSION,
       builtAt: new Date(platform.now()).toISOString(),
