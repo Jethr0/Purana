@@ -17,6 +17,16 @@ describe('core import boundary', () => {
     const msgs = await lintAsCore(`import { readFile } from 'node:fs'; export const r = readFile;`);
     expect(msgs.map((m) => m.ruleId)).toContain('no-restricted-imports');
   });
+  it.each(['util', 'stream/promises', 'url', 'node:sqlite', 'http', 'fs/promises', 'electron', '@purana/adapter-node'])(
+    'rejects %s in core src',
+    async (mod) => {
+      const msgs = await lintAsCore(`import * as m from '${mod}'; export const r = m;`);
+      expect(msgs.map((m) => m.ruleId)).toContain('no-restricted-imports');
+    },
+  );
+  it('does not restrict packages whose subpaths share a builtin name', async () => {
+    expect(await lintAsCore(`import * as m from 'mdast-util-gfm/test'; export const r = m;`)).toEqual([]);
+  });
   it('rejects node globals in core src', async () => {
     const msgs = await lintAsCore(`export const x = process.env.HOME;`);
     expect(msgs.map((m) => m.ruleId)).toContain('no-restricted-globals');
