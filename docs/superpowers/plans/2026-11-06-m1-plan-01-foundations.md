@@ -38,7 +38,7 @@ Each plan ends in working, tested software. Later plans are written after the pr
 - Visibility fails closed: absent / malformed / unknown-id → audience ∅ (DM only) (§9.1).
 - SQL never writes the world; the index is derived and deletable (§6.1).
 - Reserved viewer ids: `dm`, `everyone`, `public`, `inherit` (§3.1).
-- Index location `.purana/index.sqlite`, WAL mode, `meta.schema_version = '1'` (§6).
+- Index location `.purana/index.sqlite`, WAL mode, `meta.schema_version` = the `SCHEMA_VERSION` constant (`'2'` after Task 12 added `links.target_key`) (§6).
 - Problem codes are stable strings (§14).
 
 ## Review Focus
