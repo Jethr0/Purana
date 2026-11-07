@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { DbConnection } from '../adapters.js';
-import { buildLinkCatalog, resolveLink, type CatalogEntry, type LinkCatalog, type Resolution } from '../links/resolve.js';
+import { buildLinkCatalog, linkTargetKey, resolveLink, type CatalogEntry, type LinkCatalog } from '../links/resolve.js';
 import type { Problem } from '../problems.js';
 import type { Template } from '../templates/template.js';
 import { audienceToJson } from '../visibility/audience.js';
@@ -60,16 +60,6 @@ export async function insertProblems(c: DbConnection, problems: readonly Problem
   }
 }
 
-/** What a resolution stores in `links` and `problems`; equal keys mean identical rows. */
-export function resolutionKey(r: Resolution): string {
-  switch (r.status) {
-    case 'resolved': return JSON.stringify(['resolved', r.id]);
-    case 'resolved-asset': return JSON.stringify(['resolved', null]);
-    case 'ambiguous': return JSON.stringify(['ambiguous', r.candidates]);
-    case 'unresolved': return JSON.stringify(['unresolved']);
-  }
-}
-
 /**
  * Writes a canonical (non-generator) entry and its dependent rows. Relations are written only when
  * their target is in `entryIds`. Returns the link problems (the caller writes `e.problems`).
@@ -113,9 +103,10 @@ export async function insertEntry(
     const res = resolveLink(l, e.file.path, catalog);
     const status = res.status === 'resolved-asset' ? 'resolved' : res.status;
     const target = res.status === 'resolved' ? res.id : null;
-    await c.run(`INSERT INTO links (src_id, block_ord, kind, raw, target_id, status, start_offset) VALUES (?,?,?,?,?,?,?)`, [
-      e.id, l.regionOrd, l.kind, l.raw, target, status, l.start,
-    ]);
+    await c.run(
+      `INSERT INTO links (src_id, block_ord, kind, raw, target_id, target_key, status, start_offset) VALUES (?,?,?,?,?,?,?,?)`,
+      [e.id, l.regionOrd, l.kind, l.raw, target, linkTargetKey(l, e.file.path), status, l.start],
+    );
     if (res.status === 'unresolved') {
       problems.push({
         path: e.file.path, code: 'link.unresolved', severity: 'info',
@@ -132,17 +123,25 @@ export async function insertEntry(
   return problems;
 }
 
-/** Deletes every row derived from the file at `path` (whose entry, if any, had id `entryId`). */
-export async function deletePathRows(c: DbConnection, path: string, entryId: string | undefined): Promise<void> {
+/** Runs `sql` over `values` in chunks; the marker `(?*)` in `sql` becomes each chunk's placeholder list. */
+export async function inChunks(c: DbConnection, sql: string, values: readonly string[]): Promise<void> {
+  const CHUNK = 500; // well under SQLite's bound-parameter limit
+  for (let i = 0; i < values.length; i += CHUNK) {
+    const part = values.slice(i, i + CHUNK);
+    await c.run(sql.replace('(?*)', `(${part.map(() => '?').join(',')})`), part);
+  }
+}
+
+/** Deletes, in bulk, every row derived from the files at `paths` whose entries had ids `entryIds`. */
+export async function deleteRowsFor(c: DbConnection, paths: readonly string[], entryIds: readonly string[]): Promise<void> {
   for (const t of ['files', 'templates', 'generators', 'assets', 'problems']) {
-    await c.run(`DELETE FROM ${t} WHERE path = ?`, [path]);
+    await inChunks(c, `DELETE FROM ${t} WHERE path IN (?*)`, paths);
   }
-  if (entryId === undefined) return;
-  await c.run(`DELETE FROM entries WHERE id = ?`, [entryId]);
+  await inChunks(c, `DELETE FROM entries WHERE id IN (?*)`, entryIds);
   for (const t of ['aliases', 'tags', 'blocks', 'fts_words', 'fts_trigram']) {
-    await c.run(`DELETE FROM ${t} WHERE entry_id = ?`, [entryId]);
+    await inChunks(c, `DELETE FROM ${t} WHERE entry_id IN (?*)`, entryIds);
   }
-  for (const t of ['links', 'relations']) await c.run(`DELETE FROM ${t} WHERE src_id = ?`, [entryId]);
+  for (const t of ['links', 'relations']) await inChunks(c, `DELETE FROM ${t} WHERE src_id IN (?*)`, entryIds);
 }
 
 export async function writeScan(

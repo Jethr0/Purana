@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { DbConnection } from '../adapters.js';
 
-export const SCHEMA_VERSION = '1';
+export const SCHEMA_VERSION = '2';
 
 const DDL = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -31,6 +31,7 @@ CREATE TABLE links (
   src_id TEXT NOT NULL, block_ord INTEGER,
   kind TEXT NOT NULL,
   raw TEXT NOT NULL, target_id TEXT,
+  target_key TEXT NOT NULL,
   status TEXT NOT NULL,
   start_offset INTEGER NOT NULL
 );
@@ -53,10 +54,17 @@ CREATE VIRTUAL TABLE fts_trigram USING fts5(entry_id UNINDEXED, part UNINDEXED, 
                                             tokenize = 'trigram');
 CREATE INDEX links_target ON links(target_id);
 CREATE INDEX links_src ON links(src_id);
+CREATE INDEX links_target_key ON links(target_key);
 CREATE INDEX relations_dst ON relations(dst_id);
+CREATE INDEX relations_src ON relations(src_id);
 CREATE INDEX tags_tag ON tags(tag);
+CREATE INDEX tags_entry ON tags(entry_id);
 CREATE INDEX aliases_alias ON aliases(alias);
+CREATE INDEX aliases_entry ON aliases(entry_id);
 CREATE INDEX entries_template ON entries(template);
+CREATE INDEX problems_path ON problems(path);
+CREATE INDEX generators_path ON generators(path);
+CREATE INDEX templates_path ON templates(path);
 CREATE VIEW q_entries AS
   SELECT e.id AS id, e.title AS title, e.path AS path, e.template AS template,
          e.template_version AS template_version, e.visibility AS visibility, e.fields AS fields,

@@ -24,6 +24,10 @@ export interface SyncReport {
   problemCount: number;
 }
 
+/**
+ * The derived SQLite index of a world. `rebuild`, `sync` and `updatePaths` are queued: calls made while
+ * another is running wait for it (each runs in its own transaction), so they may be fired without awaiting.
+ */
 export interface WorldIndex {
   rebuild(): Promise<SyncReport>;
   sync(): Promise<SyncReport>;
@@ -63,6 +67,14 @@ export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
 
   // A new or version-mismatched index has no rows to compare against.
   let needsRebuild = fresh;
+
+  // Serialises writers: a second transaction cannot start inside the first.
+  let queue: Promise<unknown> = Promise.resolve();
+  const queued = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.then(fn);
+    queue = run.catch(() => undefined);
+    return run;
+  };
 
   const rebuild = async (): Promise<SyncReport> => {
     const scan = await scanWorld(fs, platform);
@@ -124,12 +136,12 @@ export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
   };
 
   const index: WorldIndex = {
-    rebuild,
-    sync: () => incremental(syncCandidates),
-    updatePaths,
+    rebuild: () => queued(rebuild),
+    sync: () => queued(() => incremental(syncCandidates)),
+    updatePaths: (paths) => queued(() => updatePaths(paths)),
     async problems() {
       const r = await c.all<ProblemRow>(
-        `SELECT path, code, severity, message, start_offset, data FROM problems ORDER BY rowid`,
+        `SELECT path, code, severity, message, start_offset, data FROM problems ORDER BY path, start_offset, code, message, severity, data`,
       );
       return r.map((p) => ({
         path: p.path,

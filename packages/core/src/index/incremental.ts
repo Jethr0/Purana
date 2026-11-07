@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { DbConnection, FileInfo, FileStore, Platform } from '../adapters.js';
 import { isFileNotFoundError } from '../adapters.js';
-import { buildLinkCatalog, resolveLink, type CatalogEntry, type LinkCatalog } from '../links/resolve.js';
-import { extractBodyFacts, parseBody, type RawLink } from '../markdown/parse.js';
+import { buildLinkCatalog, linkKeys, normaliseKey, pathSuffixKeys, type CatalogEntry } from '../links/resolve.js';
 import type { Problem } from '../problems.js';
 import type { Template } from '../templates/template.js';
 import { classifyPath, type PathKind } from '../world/classify.js';
@@ -16,7 +15,7 @@ import {
 } from '../world/load.js';
 import {
   catalogEntry,
-  deletePathRows,
+  deleteRowsFor,
   fileKind,
   insertAsset,
   insertEntry,
@@ -24,7 +23,6 @@ import {
   insertGenerator,
   insertProblems,
   insertTemplate,
-  resolutionKey,
 } from './writer.js';
 
 /** Thrown inside the incremental transaction when only a full rebuild can be correct. */
@@ -52,7 +50,6 @@ type ReadState =
   | { state: 'unreadable'; problem: Problem };
 
 interface Snapshot {
-  files: Map<string, { kind: string; size: number; mtime_ms: number; sha256: string }>;
   /** Entry id at each entry path (canonical, non-generator; temporary ids included). */
   entryAt: Map<string, string>;
   /** Real id previously indexed at each Markdown path: entries, generators and quarantined copies. */
@@ -68,12 +65,10 @@ const MAX_ROUNDS = 6;
 const isRealId = (id: string): boolean => !id.startsWith('~');
 const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+type FileRow = { path: string; kind: string; size: number; mtime_ms: number; sha256: string };
+const FILE_COLS = 'path, kind, size, mtime_ms, sha256';
+
 async function snapshot(c: DbConnection): Promise<Snapshot> {
-  const files = new Map(
-    (await c.all<{ path: string; kind: string; size: number; mtime_ms: number; sha256: string }>(
-      `SELECT path, kind, size, mtime_ms, sha256 FROM files`,
-    )).map((f) => [f.path, f]),
-  );
   const entries = await c.all<{ id: string; path: string; title: string; has_id: number }>(
     `SELECT id, path, title, has_id FROM entries`,
   );
@@ -107,7 +102,6 @@ async function snapshot(c: DbConnection): Promise<Snapshot> {
     quarantinedPaths.set(q.id, [...(quarantinedPaths.get(q.id) ?? []), q.path]);
   }
   return {
-    files,
     entryAt,
     realIdAt,
     canonicalPath,
@@ -118,11 +112,26 @@ async function snapshot(c: DbConnection): Promise<Snapshot> {
   };
 }
 
-const catalogSignature = (entries: readonly CatalogEntry[], assets: readonly string[]): string =>
-  JSON.stringify([
-    [...entries].sort((a, b) => byCodePoint(a.id, b.id)).map((e) => [e.id, e.path, e.title, e.aliases]),
-    [...assets].sort(byCodePoint),
-  ]);
+/** Above this many reprocessed paths a full rebuild is cheaper than row-by-row updates. */
+const rebuildThreshold = (indexedFiles: number): number => Math.max(200, Math.ceil(indexedFiles * 0.05));
+
+const selectChunk = 500;
+/** Paths of entries with a link whose target_key is in `keys`. */
+async function linkSourcesByKey(c: DbConnection, keys: readonly string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < keys.length; i += selectChunk) {
+    const part = keys.slice(i, i + selectChunk);
+    const rows = await c.all<{ path: string }>(
+      `SELECT DISTINCT e.path AS path FROM links l JOIN entries e ON e.id = l.src_id
+       WHERE l.target_key IN (${part.map(() => '?').join(',')})`,
+      part,
+    );
+    out.push(...rows.map((r) => r.path));
+  }
+  return out;
+}
+
+const likeEscape = (s: string): string => s.replace(/[\\%_]/g, (m) => '\\' + m);
 
 /**
  * Brings the index up to date with the files at `candidates` (and everything that depends on them),
@@ -167,30 +176,23 @@ export async function applyIncremental(
   const before = new Map<string, { sha: string | null; id: string | undefined }>();
   const after = new Map<string, { sha: string | null; id: string | undefined }>();
 
-  const targetMemo = new Map<string, string | null>();
-  /** Re-derives a stored link's target from its raw text; null when that is not reliable. */
-  const targetOf = (kind: string, raw: string): string | null => {
-    const key = kind + '\u0000' + raw;
-    if (!targetMemo.has(key)) {
-      const hit = extractBodyFacts(parseBody(raw), raw).links.find((l) => l.start === 0 && l.raw === raw && l.kind === kind);
-      targetMemo.set(key, hit ? hit.target : null);
-    }
-    return targetMemo.get(key)!;
-  };
-
   const round = async (input: Set<string>, forced: Set<string>): Promise<Set<string>> => {
-    const snap = await snapshot(c);
-    const dirty = new Set<string>();
-    const touch = (path: string) => {
-      if (!before.has(path)) before.set(path, { sha: snap.files.get(path)?.sha256 ?? null, id: snap.realIdAt.get(path) });
+    // `files` rows are looked up per path so the work before the size check is O(change), not O(index).
+    const fileRows = new Map<string, FileRow | null>();
+    const fileRow = async (path: string): Promise<FileRow | null> => {
+      if (!fileRows.has(path)) {
+        fileRows.set(path, (await c.all<FileRow>(`SELECT ${FILE_COLS} FROM files WHERE path = ?`, [path]))[0] ?? null);
+      }
+      return fileRows.get(path)!;
     };
+    const dirty = new Set<string>();
 
     // 1. Which candidate files really changed (content), and which only moved in time.
     const mtimeOnly: FileMeta[] = [];
     for (const path of [...input, ...forced]) {
       const kind = kindOf(path);
       if (kind === 'ignored') continue;
-      const old = snap.files.get(path);
+      const old = await fileRow(path);
       const r = await read(path);
       if (!forced.has(path) && r.state === 'present' && old?.sha256 === r.meta.sha256) {
         if (old.size !== r.meta.size || old.mtime_ms !== r.meta.mtimeMs) mtimeOnly.push(r.meta);
@@ -206,7 +208,9 @@ export async function applyIncremental(
     }
 
     // 2. Templates: every template file is parsed (they are few) so entries see the current set.
-    const templatePaths = new Set([...snap.files].filter(([, f]) => f.kind === 'template').map(([p]) => p));
+    const templateRows = await c.all<FileRow>(`SELECT ${FILE_COLS} FROM files WHERE kind = 'template'`);
+    for (const t of templateRows) fileRows.set(t.path, t);
+    const templatePaths = new Set(templateRows.map((t) => t.path));
     for (const p of dirty) if (kindOf(p) === 'template') templatePaths.add(p);
     const templates = new Map<string, Template>();
     const invalidTemplates = new Set<string>();
@@ -220,7 +224,7 @@ export async function applyIncremental(
         if (t.template) templates.set(t.id, t.template);
         else invalidTemplates.add(t.id);
       }
-      if (r.state !== 'present' || r.meta.sha256 !== snap.files.get(p)?.sha256) {
+      if (r.state !== 'present' || r.meta.sha256 !== (await fileRow(p))?.sha256) {
         dirty.add(p);
         dirtyTemplateIds.push(p.slice('templates/'.length, -'.yaml'.length));
       }
@@ -230,9 +234,15 @@ export async function applyIncremental(
         for (const e of await c.all<{ path: string }>(`SELECT path FROM entries WHERE template = ?`, [id])) dirty.add(e.path);
       }
       // Generators and quarantined copies are not in `entries` but their facts depend on templates too.
-      for (const [path] of snap.realIdAt) if (!snap.entryAt.has(path)) dirty.add(path);
-      for (const [path, f] of snap.files) if (f.kind === 'generator') dirty.add(path);
+      const quarantined = await c.all<{ path: string }>(`SELECT DISTINCT path FROM problems WHERE code = 'id.duplicate'`);
+      for (const q of quarantined) dirty.add(q.path);
+      for (const g of await c.all<{ path: string }>(`SELECT path FROM files WHERE kind = 'generator'`)) dirty.add(g.path);
     }
+    // Checked before the (O(index)) snapshot so an oversized change costs no more than a rebuild.
+    const indexed = await c.all<{ n: number }>(`SELECT COUNT(*) AS n FROM files`);
+    const limit = rebuildThreshold(indexed[0]?.n ?? 0);
+    if (dirty.size > limit) throw new NeedsRebuild('change set too large');
+    const snap = await snapshot(c);
     const ctx: EntryContext = { settings, registry, templates, invalidTemplates };
 
     // 3. Markdown facts, closed over duplicate-id groups so canonical choice sees every member.
@@ -257,6 +267,7 @@ export async function applyIncremental(
         }
       }
     }
+    if (dirty.size > limit) throw new NeedsRebuild('change set too large');
     const all = [...facts.values()];
     const { dropped } = resolveDuplicateIds(all, (id) => snap.canonicalPath.get(id));
     const kept = all.filter((e) => !dropped.has(e));
@@ -282,13 +293,17 @@ export async function applyIncremental(
       states.set(p, r);
       if (r.state === 'present' && kindOf(p) === 'asset') assets.push(p);
     }
-    const linkCatalog: LinkCatalog = buildLinkCatalog(catalog, assets);
+    const linkCatalog = buildLinkCatalog(catalog, assets);
 
     // 5. Write: all deletes first (a renamed entry keeps its id), then inserts.
     for (const p of dirty) {
-      touch(p);
-      await deletePathRows(c, p, snap.entryAt.get(p));
+      if (!before.has(p)) before.set(p, { sha: (await fileRow(p))?.sha256 ?? null, id: snap.realIdAt.get(p) });
     }
+    await deleteRowsFor(
+      c,
+      [...dirty],
+      [...dirty].flatMap((p) => (snap.entryAt.has(p) ? [snap.entryAt.get(p)!] : [])),
+    );
     const problems: Problem[] = [];
     for (const p of [...dirty].sort(byCodePoint)) {
       const r = states.get(p);
@@ -325,25 +340,35 @@ export async function applyIncremental(
       await c.run(`UPDATE entries SET mtime_ms = ? WHERE path = ?`, [m.mtimeMs, m.path]);
     }
 
-    // 6. What else must be reprocessed: entries whose links now resolve differently, and entries
-    //    whose relations point at ids that appeared or disappeared.
+    // 6. What else must be reprocessed: entries with a link whose target_key one of this round's
+    //    catalog changes can affect, and entries whose relations point at ids that appeared or disappeared.
     const next = new Set<string>();
-    if (catalogSignature(snap.catalog, snap.assets) !== catalogSignature(catalog, assets)) {
-      const oldCatalog = buildLinkCatalog(snap.catalog, snap.assets);
-      const links = await c.all<{ path: string; kind: RawLink['kind']; raw: string }>(
-        `SELECT e.path AS path, l.kind AS kind, l.raw AS raw FROM links l JOIN entries e ON e.id = l.src_id`,
-      );
-      for (const l of links) {
-        if (dirty.has(l.path) || next.has(l.path)) continue;
-        const target = targetOf(l.kind, l.raw);
-        const link = { kind: l.kind, target: target ?? '' };
-        if (
-          target === null ||
-          resolutionKey(resolveLink(link, l.path, oldCatalog)) !== resolutionKey(resolveLink(link, l.path, linkCatalog))
-        ) {
-          next.add(l.path);
-        }
+    const oldByPath = new Map(snap.catalog.filter((e) => dirty.has(e.path)).map((e) => [e.path, e]));
+    const newByPath = new Map(keptEntries.map((e) => [e.file.path, catalogEntry(e)]));
+    const keys = new Set<string>();
+    for (const p of dirty) {
+      const o = oldByPath.get(p);
+      const n = newByPath.get(p);
+      if (JSON.stringify(o) === JSON.stringify(n)) continue;
+      for (const e of [o, n]) {
+        if (!e) continue;
+        for (const k of [...linkKeys(e), ...pathSuffixKeys(e.path)]) keys.add(k);
       }
+    }
+    for (const p of await linkSourcesByKey(c, [...keys])) if (!dirty.has(p)) next.add(p);
+    const oldAssets = new Set(snap.assets);
+    const newAssets = new Set(assets);
+    for (const a of dirty) {
+      if (oldAssets.has(a) === newAssets.has(a)) continue;
+      // Asset links match by exact path or by basename (a key ending in '/<basename>').
+      const key = normaliseKey(a);
+      const base = key.slice(key.lastIndexOf('/') + 1);
+      const rows = await c.all<{ path: string }>(
+        `SELECT DISTINCT e.path AS path FROM links l JOIN entries e ON e.id = l.src_id
+         WHERE l.target_key IN (?, ?) OR l.target_key LIKE ? ESCAPE '\\'`,
+        [key, base, '%/' + likeEscape(base)],
+      );
+      for (const r of rows) if (!dirty.has(r.path)) next.add(r.path);
     }
     const idChanges = [...realIds].filter((id) => !snap.realEntryIds.has(id));
     idChanges.push(...[...snap.realEntryIds].filter((id) => !realIds.has(id)));
@@ -352,6 +377,7 @@ export async function applyIncremental(
         if (!dirty.has(e.path)) next.add(e.path);
       }
     }
+    if (next.size > limit) throw new NeedsRebuild('change set too large');
     return next;
   };
 

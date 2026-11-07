@@ -148,3 +148,25 @@ export function resolveLink(link: Pick<RawLink, 'kind' | 'target'>, fromPath: st
     decide(cat.paths.get(key)) ?? decide(cat.titles.get(key)) ?? decide(cat.aliases.get(key)) ?? { status: 'unresolved' }
   );
 }
+
+/**
+ * The normalised key a stored link is looked up by (`links.target_key`): a link's resolution can only
+ * change when an entry whose `linkKeys`/`pathSuffixKeys` contain this key, or an asset matching it by
+ * path or basename, appears, disappears or changes. '' for links that depend only on their own file
+ * (`[[#Heading]]`) or can never resolve (a relative link escaping the world root).
+ */
+export function linkTargetKey(link: Pick<RawLink, 'kind' | 'target'>, fromPath: string): string {
+  if (link.kind === 'mdlink') {
+    const joined = joinRelative(fromPath, link.target);
+    return joined === null ? '' : normaliseKey(stripMd(joined));
+  }
+  return normaliseKey(stripMd(link.target));
+}
+
+/** Every '/'-suffix of an entry's path key ('a/b/c' -> 'a/b/c', 'b/c', 'c'), for partial-path links. */
+export function pathSuffixKeys(path: string): string[] {
+  const key = normaliseKey(stripMd(path));
+  const out = [key];
+  for (let i = key.indexOf('/'); i >= 0; i = key.indexOf('/', i + 1)) out.push(key.slice(i + 1));
+  return out;
+}

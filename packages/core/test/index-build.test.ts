@@ -43,6 +43,23 @@ describe('index build', () => {
     ).toEqual([{ raw: '[[Maren Vos]]', status: 'resolved' }]);
   });
 
+  it('stores the normalised lookup key of each link', async () => {
+    const c = (await open({
+      ...sampleWorld(),
+      'Notes/Keys.md': '---\nid: 01JC9XC0000000000000000KKK\n---\n[[Deep/Thing.MD]] ![[Pics/Café.PNG]] [m](../People/Maren%20Vos.md) [[#Top]] [up](../../x.md)\n',
+    })).connection();
+    expect(await c.all(`SELECT kind, target_key FROM links WHERE src_id='01JC9XC0000000000000000KKK' ORDER BY start_offset`)).toEqual([
+      { kind: 'wikilink', target_key: 'deep/thing' },
+      { kind: 'embed', target_key: 'pics/café.png' },
+      { kind: 'mdlink', target_key: 'people/maren vos' },
+      { kind: 'wikilink', target_key: '' },
+      { kind: 'mdlink', target_key: '' },
+    ]);
+    expect(await c.all(`SELECT target_key FROM links WHERE src_id='01JC9XA0000000000000000S7T'`)).toEqual([
+      { target_key: 'maren vos' },
+    ]);
+  });
+
   it('computes inverse relations', async () => {
     const c = (await open()).connection();
     expect(
@@ -88,8 +105,8 @@ describe('index build', () => {
     const idx = await open();
     await idx.rebuild();
     const c = idx.connection();
-    expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: '1' }]);
-    expect(SCHEMA_VERSION).toBe('1');
+    expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: SCHEMA_VERSION }]);
+    expect(SCHEMA_VERSION).toBe('2');
     expect(await c.all(`SELECT COUNT(*) AS n FROM entries`)).toEqual([{ n: 3 }]);
   });
 
@@ -148,7 +165,7 @@ describe('index robustness', () => {
       const c = idx.connection();
       expect(await c.all(`SELECT name FROM sqlite_master WHERE name LIKE 'stale%'`)).toEqual([]);
       await idx.rebuild();
-      expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: '1' }]);
+      expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: SCHEMA_VERSION }]);
       for (const t of ['fts_words', 'fts_trigram']) {
         const names = await c.all<{ name: string }>(
           `SELECT name FROM sqlite_master WHERE name = ? OR name LIKE ? ESCAPE '\\' ORDER BY name`,
@@ -198,6 +215,6 @@ describe('index robustness', () => {
     expect(inserts).toBeGreaterThanOrEqual(40);
     expect(await c.all(`SELECT COUNT(*) AS n FROM entries`)).toEqual([{ n: 3 }]);
     expect(await hits()).toHaveLength(1);
-    expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: '1' }]);
+    expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: SCHEMA_VERSION }]);
   });
 });

@@ -318,6 +318,16 @@ describe('incremental sync equivalence', () => {
       () => edit(fs, 'generators/coastal-names.md', '- Vos', '- Vossen'),
       () => write(fs, 'data/thing.json', '{}'),
       () => fs.remove('Places/Saltmere.md'),
+      // Partial-path and asset-basename links resolve when their target appears and break when it goes.
+      () => write(fs, 'Notes/Paths.md', '---\nid: 01JC9XC0000000000000000NNN\n---\n[[Deep/Thing]]\n'),
+      () => write(fs, 'Notes/Other.md',
+        '---\nid: 01JC9XC0000000000000000MMM\n---\n[[thing]] ![[other/pic.png]] [y](../A/Deep/Thing.md) [[#Top]]\n'),
+      () => write(fs, 'A/Deep/Thing.md', '---\nid: 01JC9XC0000000000000000QQQ\n---\nThing.\n'),
+      () => fs.writeAtomic('assets/pics/pic.png', new Uint8Array([9])),
+      () => fs.rename('A/Deep/Thing.md', 'B/Deep/Thing.md'),
+      () => fs.writeAtomic('assets/more/pic.png', new Uint8Array([8])),
+      () => fs.remove('assets/pics/pic.png'),
+      () => fs.remove('B/Deep/Thing.md'),
     ];
     for (const step of steps) {
       await step();
@@ -341,6 +351,46 @@ describe('incremental sync equivalence', () => {
     await idx.updatePaths(['Cultures/Drift.md']);
     expect(await rel()).toEqual([]);
     await expectMatchesRebuild(c, fs);
+  });
+
+  it('queues concurrent rebuild, sync and updatePaths', async () => {
+    const { fs, idx, c } = await setup();
+    await edit(fs, 'Places/Saltmere.md', 'warmly', 'gladly');
+    const s1 = idx.sync();
+    await fs.rename('People/Maren Vos.md', 'People/Maren.md');
+    const u = idx.updatePaths(['People/Maren Vos.md', 'People/Maren.md']);
+    const r = idx.rebuild();
+    await write(fs, 'Old/Saltmere.md', '---\nid: 01JC9XC0000000000000000DDD\n---\nold\n');
+    const s2 = idx.sync();
+    const results = await Promise.all([s1, u, r, s2]);
+    expect(results.map((x) => x.rebuilt)).toEqual([false, false, true, false]);
+    await expectMatchesRebuild(c, fs);
+  });
+
+  it('rebuilds instead when the change set is large', async () => {
+    const world = sampleWorld();
+    for (let i = 0; i < 210; i++) {
+      const id = '01JC9XD' + i.toString().padStart(19, '0');
+      world[`Crowd/P${i}.md`] = `---\nid: ${id}\ntemplate: npc\nculture: ${FOLK}\n---\nSee [[P${(i + 1) % 210}]].\n`;
+    }
+    const { fs, idx, c } = await setup(world);
+    await edit(fs, 'templates/npc.yaml', 'inverse: People', 'inverse: Folk');
+    expect((await idx.sync()).rebuilt).toBe(true);
+    await expectMatchesRebuild(c, fs);
+    await edit(fs, 'Crowd/P3.md', 'See', 'Look at');
+    expect((await idx.sync())).toMatchObject({ rebuilt: false, changed: ['Crowd/P3.md'] });
+    await expectMatchesRebuild(c, fs);
+  });
+
+  it('lists problems in a deterministic, rebuild-identical order', async () => {
+    const { fs, idx } = await setup();
+    await write(fs, 'Notes/Loose.md', 'loose [[Nowhere]] [[Also nowhere]]\n');
+    await write(fs, 'Old/Saltmere.md', '---\nid: 01JC9XC0000000000000000DDD\n---\n[[Gone]]\n');
+    await idx.sync();
+    const other = await openIndex({ fs, db: createNodeDatabase(), platform: testPlatform(), indexPath: ':memory:' });
+    await other.rebuild();
+    expect(await idx.problems()).toEqual(await other.problems());
+    await other.close();
   });
 
   it('writes one call in one transaction', async () => {
