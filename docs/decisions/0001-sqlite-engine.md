@@ -11,7 +11,7 @@ Why not `worker_threads`: `node:sqlite` (Node 24.22) has no interrupt or progres
 
 ## Constraints
 
-Packaged Electron builds must keep the `RunAsNode` fuse enabled for this mechanism (the child is started with `ELECTRON_RUN_AS_NODE=1`), or switch the fork to `utilityProcess.fork`.
+The `child_process.fork` + `ELECTRON_RUN_AS_NODE=1` path is for plain Node and development only. Packaged Electron builds are hardened with the `RunAsNode` fuse disabled, so `ELECTRON_RUN_AS_NODE` has no effect there. The packaged Electron host is therefore expected to inject a `utilityProcess.fork`-based spawner for the read-only query child (the spike above shows `node:sqlite` and every check passing in a utility process). That injection point belongs to the desktop shell milestone; no code change is made in Plan 1.
 
 ## Runtimes tested
 
