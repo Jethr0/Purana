@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { Database, DbConnection, FileStore, Platform } from '../adapters.js';
+import type { Database, DbConnection, FileInfo, FileStore, Platform } from '../adapters.js';
 import type { Problem } from '../problems.js';
-import { scanWorld } from '../world/load.js';
+import { classifyPath } from '../world/classify.js';
+import { readWorldSettings, scanWorld } from '../world/load.js';
+import { applyIncremental, NeedsRebuild, type Probe } from './incremental.js';
 import { applySchema, dropSchema, SCHEMA_VERSION } from './schema.js';
 import { writeScan } from './writer.js';
 
@@ -59,12 +61,16 @@ export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
   }
   if (fresh) await applySchema(c);
 
+  // A new or version-mismatched index has no rows to compare against.
+  let needsRebuild = fresh;
+
   const rebuild = async (): Promise<SyncReport> => {
     const scan = await scanWorld(fs, platform);
     const problems = await writeScan(c, scan, {
       schemaVersion: SCHEMA_VERSION,
       builtAt: new Date(platform.now()).toISOString(),
     });
+    needsRebuild = false;
     return {
       rebuilt: true,
       added: scan.files.map((f) => f.path),
@@ -75,10 +81,52 @@ export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
     };
   };
 
+  /** One transaction; falls back to a full rebuild when the change set requires it. */
+  const incremental = async (candidates: () => Promise<{ paths: Iterable<string>; probe: Probe }>): Promise<SyncReport> => {
+    if (needsRebuild) return rebuild();
+    try {
+      return await c.transaction(async () => {
+        const { paths, probe } = await candidates();
+        const r = await applyIncremental(c, fs, platform, paths, probe);
+        const count = await c.all<{ n: number }>(`SELECT COUNT(*) AS n FROM problems`);
+        return { rebuilt: false, ...r, problemCount: count[0]?.n ?? 0 };
+      });
+    } catch (e) {
+      if (e instanceof NeedsRebuild) return rebuild();
+      throw e;
+    }
+  };
+
+  // Files whose size or mtime differ from the index (plus vanished and never-readable ones).
+  const syncCandidates = async (): Promise<{ paths: Iterable<string>; probe: Probe }> => {
+    const { settings } = await readWorldSettings(fs);
+    const listing = new Map<string, FileInfo>();
+    for await (const f of fs.list('', { recursive: true })) {
+      if (classifyPath(f.path, settings) !== 'ignored') listing.set(f.path, f);
+    }
+    const indexed = await c.all<{ path: string; size: number; mtime_ms: number }>(`SELECT path, size, mtime_ms FROM files`);
+    const paths = new Set<string>();
+    const known = new Set<string>();
+    for (const f of indexed) {
+      known.add(f.path);
+      const now = listing.get(f.path);
+      if (!now || now.size !== f.size || now.mtimeMs !== f.mtime_ms) paths.add(f.path);
+    }
+    for (const p of listing.keys()) if (!known.has(p)) paths.add(p);
+    const unreadable = await c.all<{ path: string }>(`SELECT DISTINCT path FROM problems WHERE code = 'file.unreadable'`);
+    for (const u of unreadable) paths.add(u.path);
+    return { paths, probe: (p) => Promise.resolve(listing.get(p) ?? null) };
+  };
+
+  const updatePaths = async (paths: string[]): Promise<SyncReport> => {
+    if (paths.includes('purana.yaml')) return rebuild();
+    return incremental(() => Promise.resolve({ paths, probe: (p) => fs.stat(p) }));
+  };
+
   const index: WorldIndex = {
     rebuild,
-    sync: rebuild,
-    updatePaths: () => rebuild(),
+    sync: () => incremental(syncCandidates),
+    updatePaths,
     async problems() {
       const r = await c.all<ProblemRow>(
         `SELECT path, code, severity, message, start_offset, data FROM problems ORDER BY rowid`,
