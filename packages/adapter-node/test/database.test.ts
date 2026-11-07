@@ -134,8 +134,11 @@ try {
 await ro.close();
 `,
     );
+    // A process holding an unkilled worker never exits, so execFileSync would hit its timeout and throw.
+    // A clean run takes ~1 s (startup + 500 ms query timeout + close); the generous bounds only absorb
+    // full-suite load (a 6 s bound flaked) and still prove that the process exits on its own.
     const t0 = Date.now();
-    execFileSync(process.execPath, [script], { timeout: 8000, stdio: 'pipe' });
-    expect(Date.now() - t0).toBeLessThan(6000);
-  });
+    execFileSync(process.execPath, [script], { timeout: 20_000, stdio: 'pipe' });
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  }, 30_000);
 });
