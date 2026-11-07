@@ -2,7 +2,7 @@
 import type { Database, DbConnection, FileInfo, FileStore, Platform } from '../adapters.js';
 import type { Problem } from '../problems.js';
 import { classifyPath } from '../world/classify.js';
-import { readWorldSettings, scanWorld } from '../world/load.js';
+import { NotAWorldError, readWorldSettings, scanWorld } from '../world/load.js';
 import { applyIncremental, NeedsRebuild, type Probe } from './incremental.js';
 import { applySchema, dropSchema, SCHEMA_VERSION } from './schema.js';
 import { writeScan } from './writer.js';
@@ -48,6 +48,8 @@ interface ProblemRow {
 
 export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
   const { fs, db, platform, indexPath } = deps;
+  // Never create directories or open a database in a folder that is not a world.
+  if (!(await fs.stat('purana.yaml'))) throw new NotAWorldError();
   if (indexPath !== ':memory:') {
     const slash = indexPath.lastIndexOf('/');
     if (slash > 0) await fs.mkdirp(indexPath.slice(0, slash));

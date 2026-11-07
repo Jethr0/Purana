@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createNodeDatabase } from '../../adapter-node/src/index.js';
 import { memoryFileStore, sampleWorld, testPlatform } from '../src/testing/index.js';
-import { openIndex, SCHEMA_VERSION, type Database } from '../src/index.js';
+import { NotAWorldError, openIndex, SCHEMA_VERSION, type Database } from '../src/index.js';
 
 const open = async (files: Record<string, string | Uint8Array> = sampleWorld()) => {
   const idx = await openIndex({
@@ -216,5 +216,22 @@ describe('index robustness', () => {
     expect(await c.all(`SELECT COUNT(*) AS n FROM entries`)).toEqual([{ n: 3 }]);
     expect(await hits()).toHaveLength(1);
     expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: SCHEMA_VERSION }]);
+  });
+});
+
+describe('openIndex outside a world', () => {
+  it('throws NotAWorldError before creating anything or opening a database', async () => {
+    const fs = memoryFileStore({ 'Notes/a.md': 'hello' });
+    const before = fs.snapshot();
+    let opened = 0;
+    let made = 0;
+    const real = createNodeDatabase();
+    const db: Database = { open: (...a) => (opened++, real.open(...a)) };
+    const mkdirp = fs.mkdirp.bind(fs);
+    fs.mkdirp = (p) => (made++, mkdirp(p));
+    await expect(openIndex({ fs, db, platform: testPlatform(), indexPath: '.purana/index.sqlite' })).rejects.toBeInstanceOf(NotAWorldError);
+    expect(fs.snapshot()).toEqual(before);
+    expect(Object.keys(fs.snapshot()).some((p) => p.startsWith('.purana'))).toBe(false);
+    expect([opened, made]).toEqual([0, 0]);
   });
 });

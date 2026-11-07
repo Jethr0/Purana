@@ -12,6 +12,6 @@ main(process.argv.slice(2), {
   },
   (e: unknown) => {
     process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
-    process.exitCode = 1;
+    process.exitCode = 3;
   },
 );

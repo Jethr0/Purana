@@ -13,7 +13,9 @@ export interface Io {
 
 const USAGE = `Usage:
   purana check --world <path> [--json]
-  purana index --world <path> [--rebuild]`;
+  purana index --world <path> [--rebuild]
+
+Exit codes: 0 ok, 1 the world has errors, 2 usage error or not a world, 3 unexpected failure.`;
 
 /** Runs the CLI and returns the process exit code. */
 export async function main(argv: string[], io: Io): Promise<number> {

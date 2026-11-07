@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -44,10 +44,19 @@ describe('purana check', () => {
   it('computes a line from startOffset (CRLF and BOM aware)', async () => {
     write({
       ...sampleWorld(),
-      'Odd.md': '﻿---\r\nid: 01JC9XA0000000000000000S7Z\r\nvisibility: everyone\r\n---\r\nline one\r\n%% purana:visible party %%\r\nnever closed\r\n',
+      'Odd.md': '\uFEFF---\r\nid: 01JC9XA0000000000000000S7Z\r\nvisibility: everyone\r\n---\r\nline one\r\n%% purana:visible party %%\r\nnever closed\r\n',
     });
     const { out } = await run(['check', '--world', dir]);
     expect(out.join('\n')).toMatch(/^\w+ visibility\.unclosed-marker Odd\.md:6 /m);
+  });
+
+  it('computes a line from startOffset with lone CR line breaks', async () => {
+    write({
+      ...sampleWorld(),
+      'Cr.md': '---\rid: 01JC9XA0000000000000000S7Y\rvisibility: everyone\r---\rone\r%% purana:visible party %%\rnever closed\r',
+    });
+    const { out } = await run(['check', '--world', dir]);
+    expect(out.join('\n')).toMatch(/^\w+ visibility\.unclosed-marker Cr\.md:6 /m);
   });
 
   it('resolves --world against cwd', async () => {
@@ -76,6 +85,7 @@ describe('purana check', () => {
     const { code, err } = await run(['check', '--world', dir]);
     expect(code).toBe(2);
     expect(err.join('\n')).toMatch(/^Not a Purana world: /);
+    expect(readdirSync(dir)).toEqual([]);
   });
 });
 
@@ -86,6 +96,12 @@ describe('purana index', () => {
     expect(code).toBe(0);
     expect(existsSync(join(dir, '.purana', 'index.sqlite'))).toBe(true);
     expect(out.join('\n')).toMatch(/added/);
+  });
+
+  it('leaves a non-world folder untouched', async () => {
+    const { code } = await run(['index', '--world', dir]);
+    expect(code).toBe(2);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it('--rebuild rebuilds', async () => {
