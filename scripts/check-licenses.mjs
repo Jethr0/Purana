@@ -19,7 +19,9 @@ const ALLOWED = new Set([
   'CC-BY-4.0',
 ]);
 
-const run = spawnSync('pnpm licenses list --json --prod', {
+// The root package has only devDependencies, so a root-level listing is always empty. List the
+// production dependencies of every workspace package instead (pnpm merges them into one object).
+const run = spawnSync('pnpm -r --filter "./packages/*" licenses list --json --prod', {
   encoding: 'utf8',
   shell: true,
   maxBuffer: 64 * 1024 * 1024,
@@ -32,6 +34,11 @@ if (run.status !== 0) {
 const text = run.stdout.trim();
 // pnpm groups packages by license: { "MIT": [{ name, versions, ... }], ... }
 const byLicense = text === '' ? {} : JSON.parse(text);
+const checked = Object.values(byLicense).flat();
+if (checked.length === 0) {
+  console.error('License check found no production dependencies; the listing is broken.');
+  process.exit(1);
+}
 const offenders = [];
 for (const [license, pkgs] of Object.entries(byLicense)) {
   if (ALLOWED.has(license)) continue;
@@ -43,4 +50,8 @@ if (offenders.length > 0) {
   for (const line of offenders) console.error(`  ${line}`);
   process.exit(1);
 }
-console.log('License check passed.');
+const summary = Object.entries(byLicense)
+  .map(([license, pkgs]) => `${license}: ${pkgs.length}`)
+  .join(', ');
+console.log(`License check passed: ${checked.length} production dependencies (${summary}).`);
+for (const pkg of checked) console.log(`  ${pkg.name}@${(pkg.versions ?? []).join(',')}: ${pkg.license}`);
