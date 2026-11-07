@@ -22,6 +22,10 @@ export function isFileNotFoundError(e: unknown): e is FileNotFoundError {
   return e instanceof FileNotFoundError || (e instanceof Error && e.name === 'FileNotFoundError');
 }
 
+/**
+ * World-relative POSIX paths. `stat` and `read` are case-exact even on case-insensitive file systems:
+ * a path that differs only in case from an existing file is missing (null / FileNotFoundError).
+ */
 export interface FileStore {
   list(dir: string, opts: { recursive: true }): AsyncIterable<FileInfo>; // path, size, mtimeMs
   read(path: string): Promise<Uint8Array>; // rejects with FileNotFoundError when missing

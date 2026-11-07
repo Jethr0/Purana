@@ -41,26 +41,46 @@ export function testPlatform(opts: { seed?: number; now?: number } = {}): Platfo
   };
 }
 
-export function memoryFileStore(files: Record<string, string | Uint8Array> = {}): FileStore & {
+export interface MemoryFileStoreOptions {
+  /**
+   * Emulates a case-insensitive, case-preserving file system (APFS, NTFS): one file per case-folded
+   * path, and rename/remove/writeAtomic find an existing file by any case. stat and read stay
+   * case-exact, as the FileStore contract requires.
+   */
+  caseInsensitive?: boolean;
+}
+
+export function memoryFileStore(
+  files: Record<string, string | Uint8Array> = {},
+  opts: MemoryFileStoreOptions = {},
+): FileStore & {
   snapshot(): Record<string, string>;
   setMtime(path: string, ms: number): void;
 } {
-  const store = new Map<string, { data: Uint8Array; mtimeMs: number }>();
+  const fold = opts.caseInsensitive ? (p: string) => p.toLowerCase() : (p: string) => p;
+  // Keyed by the folded path; `path` keeps the stored (case-preserved) name.
+  const store = new Map<string, { path: string; data: Uint8Array; mtimeMs: number }>();
   let clock = 0;
-  const put = (path: string, data: Uint8Array) => store.set(path, { data, mtimeMs: ++clock });
+  // Replacing a file under another case gives it the new name (as an atomic rename onto it does).
+  const put = (path: string, data: Uint8Array) => store.set(fold(path), { path, data, mtimeMs: ++clock });
+  /** Case-exact lookup (stat, read, setMtime). */
+  const exact = (path: string) => {
+    const f = store.get(fold(path));
+    return f && f.path === path ? f : undefined;
+  };
   for (const [p, v] of Object.entries(files)) put(p, typeof v === 'string' ? encoder.encode(v) : v.slice());
-  const info = (path: string, f: { data: Uint8Array; mtimeMs: number }): FileInfo => ({
-    path,
+  const info = (f: { path: string; data: Uint8Array; mtimeMs: number }): FileInfo => ({
+    path: f.path,
     size: f.data.length,
     mtimeMs: f.mtimeMs,
   });
   return {
     async *list(dir) {
-      const prefix = dir === '' ? '' : dir.replace(/\/+$/, '') + '/';
-      for (const [path, f] of [...store]) if (path.startsWith(prefix)) yield info(path, f);
+      const prefix = dir === '' ? '' : fold(dir.replace(/\/+$/, '') + '/');
+      for (const [key, f] of [...store]) if (key.startsWith(prefix)) yield info(f);
     },
     read(path) {
-      const f = store.get(path);
+      const f = exact(path);
       return f ? Promise.resolve(f.data.slice()) : Promise.reject(new FileNotFoundError(path));
     },
     writeAtomic(path, data) {
@@ -68,26 +88,26 @@ export function memoryFileStore(files: Record<string, string | Uint8Array> = {})
       return Promise.resolve();
     },
     rename(from, to) {
-      const f = store.get(from);
+      const f = store.get(fold(from));
       if (!f) return Promise.reject(new FileNotFoundError(from));
-      store.delete(from);
+      store.delete(fold(from));
       put(to, f.data);
       return Promise.resolve();
     },
     remove(path) {
-      if (!store.delete(path)) return Promise.reject(new FileNotFoundError(path));
+      if (!store.delete(fold(path))) return Promise.reject(new FileNotFoundError(path));
       return Promise.resolve();
     },
     mkdirp: () => Promise.resolve(),
     stat(path) {
-      const f = store.get(path);
-      return Promise.resolve(f ? info(path, f) : null);
+      const f = exact(path);
+      return Promise.resolve(f ? info(f) : null);
     },
     snapshot() {
-      return Object.fromEntries([...store].map(([p, f]) => [p, decoder.decode(f.data)]));
+      return Object.fromEntries([...store.values()].map((f) => [f.path, decoder.decode(f.data)]));
     },
     setMtime(path, ms) {
-      const f = store.get(path);
+      const f = exact(path);
       if (!f) throw new FileNotFoundError(path);
       f.mtimeMs = ms;
     },

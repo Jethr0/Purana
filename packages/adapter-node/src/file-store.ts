@@ -30,6 +30,21 @@ async function fsyncDir(dir: string): Promise<void> {
   }
 }
 
+/**
+ * True when the last segment of `abs` is an actual directory entry, byte for byte. On case-insensitive
+ * file systems (APFS, NTFS) stat/readFile also succeed for a differently cased name; the FileStore
+ * contract makes stat and read case-exact, so such a path counts as missing.
+ */
+async function exactName(abs: string): Promise<boolean> {
+  try {
+    return (await fs.readdir(dirname(abs))).includes(basename(abs));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw e;
+  }
+}
+
 export function createNodeFileStore(rootDir: string): FileStore {
   const root = resolve(rootDir);
   const info = (path: string, s: { size: number; mtimeMs: number }): FileInfo => ({
@@ -64,8 +79,12 @@ export function createNodeFileStore(rootDir: string): FileStore {
       };
       yield* walk(start);
     },
-    read: (path) =>
-      mapNotFound(path, async () => new Uint8Array(await fs.readFile(toAbs(root, path)))),
+    async read(path) {
+      const abs = toAbs(root, path);
+      const data = await mapNotFound(path, () => fs.readFile(abs));
+      if (!(await exactName(abs))) throw new FileNotFoundError(path);
+      return new Uint8Array(data);
+    },
     async writeAtomic(path, data) {
       const target = toAbs(root, path);
       const dir = dirname(target);
@@ -93,8 +112,9 @@ export function createNodeFileStore(rootDir: string): FileStore {
     },
     async stat(path) {
       try {
-        const s = await fs.stat(toAbs(root, path));
-        return s.isFile() ? info(path, s) : null;
+        const abs = toAbs(root, path);
+        const s = await fs.stat(abs);
+        return s.isFile() && (await exactName(abs)) ? info(path, s) : null;
       } catch (e) {
         if (isEnoent(e) || (e as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
         throw e;

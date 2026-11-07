@@ -96,7 +96,7 @@ interface FileStore {
   rename(from: string, to: string): Promise<void>;
   remove(path: string): Promise<void>;
   mkdirp(path: string): Promise<void>;
-  stat(path: string): Promise<FileInfo | null>;
+  stat(path: string): Promise<FileInfo | null>; // stat and read are case-exact, also on case-insensitive file systems
 }
 
 interface Watcher {

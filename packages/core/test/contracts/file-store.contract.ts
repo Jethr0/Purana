@@ -111,6 +111,24 @@ export function fileStoreContract(
       expect(await store.stat('a/missing.md')).toBeNull();
     });
 
+    it('stat and read are case-exact: a path differing only in case is missing', async () => {
+      const store = await make({ 'People/Maren Vos.md': 'm' });
+      expect(await store.stat('People/maren vos.md')).toBeNull();
+      expect(await store.stat('People/MAREN VOS.md')).toBeNull();
+      await expectNotFound(store.read('People/maren vos.md'), 'People/maren vos.md');
+      expect(await store.stat('People/Maren Vos.md')).toMatchObject({ path: 'People/Maren Vos.md', size: 1 });
+      expect(dec(await store.read('People/Maren Vos.md'))).toBe('m');
+    });
+
+    it('a case-only rename leaves exactly the new name', async () => {
+      const store = await make({ 'People/maren vos.md': 'm' });
+      await store.rename('People/maren vos.md', 'People/Maren Vos.md');
+      expect((await collect(store)).map((f) => f.path)).toEqual(['People/Maren Vos.md']);
+      expect(await store.stat('People/maren vos.md')).toBeNull();
+      expect(await store.stat('People/Maren Vos.md')).toMatchObject({ path: 'People/Maren Vos.md' });
+      await expectNotFound(store.read('People/maren vos.md'), 'People/maren vos.md');
+    });
+
     it('round-trips non-ASCII names', async () => {
       const store = await make({ 'Places/潮見.md': 'umi', 'Café.md': 'au lait' });
       expect((await collect(store)).map((f) => f.path).sort()).toEqual(

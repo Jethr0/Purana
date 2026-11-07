@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createNodeDatabase } from '../../adapter-node/src/index.js';
+import { createNodeDatabase, createNodeFileStore } from '../../adapter-node/src/index.js';
 import { memoryFileStore, sampleWorld, testPlatform } from '../src/testing/index.js';
 import { FileNotFoundError, openIndex, type Database, type DbConnection, type FileStore } from '../src/index.js';
 
@@ -122,22 +122,60 @@ describe('incremental sync', () => {
     await expectMatchesRebuild(c, fs);
   });
 
-  it('detects case-only renames', async () => {
-    const world = sampleWorld();
-    world['People/maren vos.md'] = world['People/Maren Vos.md']!;
-    delete world['People/Maren Vos.md'];
-    for (const via of ['sync', 'updatePaths'] as const) {
-      const { fs, idx, c } = await setup(world);
-      await fs.rename('People/maren vos.md', 'People/Maren Vos.md');
-      const r = via === 'sync' ? await idx.sync() : await idx.updatePaths(['People/maren vos.md', 'People/Maren Vos.md']);
-      expect(r).toMatchObject({
-        rebuilt: false, added: [], removed: [], changed: [],
-        renamed: [{ from: 'People/maren vos.md', to: 'People/Maren Vos.md', id: MAREN }],
-      });
-      expect(await c.all(`SELECT path, title FROM entries WHERE id=?`, [MAREN])).toEqual([
-        { path: 'People/Maren Vos.md', title: 'Maren Vos' },
-      ]);
-      await expectMatchesRebuild(c, fs);
+  describe('case-only renames', () => {
+    const lower = () => {
+      const world = sampleWorld();
+      world['People/maren vos.md'] = world['People/Maren Vos.md']!;
+      delete world['People/Maren Vos.md'];
+      return world;
+    };
+    const stores: [string, (files: Record<string, string | Uint8Array>) => Promise<{ fs: FileStore; done: () => void }>][] = [
+      ['memoryFileStore', (f) => Promise.resolve({ fs: memoryFileStore(f), done: () => undefined })],
+      [
+        'memoryFileStore (case-insensitive)',
+        (f) => Promise.resolve({ fs: memoryFileStore(f, { caseInsensitive: true }), done: () => undefined }),
+      ],
+      [
+        'Node FileStore (temp dir)',
+        async (f) => {
+          const dir = mkdtempSync(join(tmpdir(), 'purana-case-'));
+          for (const [p, v] of Object.entries(f)) {
+            mkdirSync(dirname(join(dir, p)), { recursive: true });
+            writeFileSync(join(dir, p), v);
+          }
+          return { fs: createNodeFileStore(dir), done: () => rmSync(dir, { recursive: true, force: true }) };
+        },
+      ],
+    ];
+    for (const [name, make] of stores) {
+      for (const via of ['sync', 'updatePaths'] as const) {
+        it(`${name}: detected via ${via}`, async () => {
+          const { fs, done } = await make(lower());
+          try {
+            const idx = await openIndex({ fs, db: createNodeDatabase(), platform: testPlatform(), indexPath: ':memory:' });
+            await idx.rebuild();
+            const c = idx.connection();
+            await fs.rename('People/maren vos.md', 'People/Maren Vos.md');
+            const r =
+              via === 'sync' ? await idx.sync() : await idx.updatePaths(['People/maren vos.md', 'People/Maren Vos.md']);
+            expect(r).toMatchObject({
+              rebuilt: false, added: [], removed: [], changed: [],
+              renamed: [{ from: 'People/maren vos.md', to: 'People/Maren Vos.md', id: MAREN }],
+            });
+            expect(await c.all(`SELECT path, title FROM entries WHERE id=?`, [MAREN])).toEqual([
+              { path: 'People/Maren Vos.md', title: 'Maren Vos' },
+            ]);
+            expect(await c.all(`SELECT path FROM files WHERE path LIKE 'People/%' ORDER BY path`)).toEqual([
+              { path: 'People/Maren Vos.md' },
+            ]);
+            expect((await idx.problems()).filter((p) => p.code === 'id.duplicate')).toEqual([]);
+            await expectMatchesRebuild(c, fs);
+            await idx.close();
+          } finally {
+            done();
+          }
+        });
+      }
     }
   });
 
