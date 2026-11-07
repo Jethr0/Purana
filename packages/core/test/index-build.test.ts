@@ -135,6 +135,24 @@ describe('index build', () => {
   });
 });
 
+describe('Obsidian comments in the index', () => {
+  it('comment text, tags and links never reach fts, tags or links', async () => {
+    const id = '01JC9XC0000000000000000CMT';
+    const idx = await open({
+      ...sampleWorld(),
+      'Notes/Commented.md': `---\nid: ${id}\nvisibility: everyone\n---\nHello %% zzsecret #zztag [[Saltmere]] %% world\n\n%%\nzzblock #zztag2\n%%\n`,
+    });
+    const c = idx.connection();
+    for (const word of ['zzsecret', 'zzblock', 'zztag', 'zztag2']) {
+      expect(await c.all(`SELECT 1 FROM fts_words WHERE fts_words MATCH ?`, [word])).toEqual([]);
+      expect(await c.all(`SELECT 1 FROM fts_trigram WHERE body LIKE ?`, [`%${word}%`])).toEqual([]);
+    }
+    expect(await c.all(`SELECT tag FROM tags WHERE entry_id=?`, [id])).toEqual([]);
+    expect(await c.all(`SELECT raw FROM links WHERE src_id=?`, [id])).toEqual([]);
+    expect(await c.all(`SELECT 1 FROM fts_words WHERE entry_id=? AND fts_words MATCH 'hello AND world'`, [id])).toHaveLength(1);
+  });
+});
+
 describe('index robustness', () => {
   it('leaves files.entry_id NULL for entries without an id', async () => {
     const idx = await open({ ...sampleWorld(), 'Notes/Noid.md': 'no frontmatter id\n' });

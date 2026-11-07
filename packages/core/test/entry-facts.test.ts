@@ -85,8 +85,11 @@ describe('extractEntryFacts', () => {
   it('links are extracted per region and never leak hidden label text', async () => {
     const f = await run(
       'A.md',
-      `---\nid: ${ID}\nvisibility: everyone\n---\n[lab\n%% purana:visible dm %%\nTOPSECRET\n%% /purana:visible %%\nmore](x.md)\n`,
+      `---\nid: ${ID}\nvisibility: everyone\n---\nSee [[Saltmere]].\n[lab\n%% purana:visible dm %%\nTOPSECRET\n%% /purana:visible %%\nmore](x.md)\n`,
     );
+    // Not vacuous: the ordinary link outside the hidden block is extracted.
+    expect(f.links.map((l) => l.target)).toContain('Saltmere');
+    expect(f.links.length).toBeGreaterThan(0);
     for (const l of f.links) {
       expect(l.raw).not.toContain('TOPSECRET');
       expect(l.label ?? '').not.toContain('TOPSECRET');
@@ -119,6 +122,63 @@ describe('extractEntryFacts', () => {
       `---\nid: ${ID}\nvisibility: everyone\ntags: [fm]\n---\nopen #opentag\n%% purana:visible dm %%\nhidden #secrettag\n%% /purana:visible %%\n%% purana:visible everyone %%\nagain #sametag\n%% /purana:visible %%\n`,
     );
     expect(f.tags).toEqual(['fm', 'opentag', 'sametag']);
+  });
+
+  describe('Obsidian %% comments %% are never indexed', () => {
+    const body = `Hello %% zzsecret #zztag [[Saltmere]] %% world [[After]]\n\n%%\nzzblock #zztag2 [[Hidden]]\n%%\n\nTail #visibletag\n`;
+    const text = `---\nid: ${ID}\nvisibility: everyone\n---\n${body}`;
+
+    it('comment text is absent from every FTS row; text around it remains', async () => {
+      const f = await run('A.md', text);
+      const all = f.fts.map((r) => [r.title, r.aliases, r.body, r.fields].join(' ')).join('\n');
+      expect(all).not.toContain('zzsecret');
+      expect(all).not.toContain('zzblock');
+      expect(all).not.toContain('zztag');
+      const pub = bodyText(f).map((r) => r.body).join(' ');
+      expect(pub).toContain('Hello');
+      expect(pub).toContain('world');
+      expect(pub).toContain('Tail');
+    });
+
+    it('comment tags are not entry tags', async () => {
+      const f = await run('A.md', text);
+      expect(f.tags).toEqual(['visibletag']);
+    });
+
+    it('comment links are dropped; later link offsets stay exact', async () => {
+      const f = await run('A.md', text);
+      expect(f.links.map((l) => l.target)).toEqual(['After']);
+      const after = f.links[0]!;
+      expect(body.slice(after.start, after.start + after.raw.length)).toBe(after.raw);
+    });
+
+    it('an unclosed %% blanks to the end of its region (fail closed)', async () => {
+      const f = await run('A.md', `---\nid: ${ID}\nvisibility: everyone\n---\nOpen text %% zzunclosed #zzt [[Gone]]\nmore zzunclosed2\n`);
+      const all = f.fts.map((r) => r.body).join(' ');
+      expect(all).toContain('Open text');
+      expect(all).not.toContain('zzunclosed');
+      expect(f.tags).toEqual([]);
+      expect(f.links).toEqual([]);
+    });
+
+    it('comments inside a narrower region are blanked too; visibility markers still work', async () => {
+      const f = await run(
+        'A.md',
+        `---\nid: ${ID}\nvisibility: everyone\n---\nopen\n%% purana:visible dm %%\nhid %% zzinner %% den\n%% /purana:visible %%\nend\n`,
+      );
+      expect(f.problems.filter((p) => p.code.startsWith('visibility.'))).toEqual([]);
+      expect(f.regions.some((r) => r.isMarker)).toBe(true);
+      const all = f.fts.map((r) => r.body).join(' ');
+      expect(all).not.toContain('zzinner');
+      expect(all).toContain('hid');
+      expect(all).toContain('end');
+    });
+
+    it('invalid-YAML files do not index comment text either', async () => {
+      const f = await run('A.md', `---\nid: [\n---\nvisible %% zzbadyaml %% text\n`);
+      expect(f.invalidYaml).toBe(true);
+      expect(f.fts.map((r) => r.body).join(' ')).not.toContain('zzbadyaml');
+    });
   });
 
   it('field fts rows render values and skip mismatched fields', async () => {

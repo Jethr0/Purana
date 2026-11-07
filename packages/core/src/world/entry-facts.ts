@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { isUlid } from '../ids/ulid.js';
+import { blankComments } from '../markdown/comments.js';
 import { extractBodyFacts, parseBody, type RawLink } from '../markdown/parse.js';
 import { splitFrontmatter } from '../parse/frontmatter.js';
 import type { Problem } from '../problems.js';
@@ -126,7 +127,7 @@ export async function extractEntryFacts(
       regions: [{ ord: 0, start: 0, end: body.length, audience: none, isMarker: false }],
       fts: [
         { part: 'head', blockOrd: null, title, aliases: '', body: '', fields: '' },
-        { part: 'body', blockOrd: 0, title, aliases: '', body, fields: '' },
+        { part: 'body', blockOrd: 0, title, aliases: '', body: blankComments(body), fields: '' },
       ],
       invalidYaml: true,
       problems,
@@ -179,7 +180,8 @@ export async function extractEntryFacts(
   const regionFacts = new Map<number, ReturnType<typeof extractBodyFacts>>();
   for (const r of regions) {
     if (r.isMarker) continue;
-    const slice = body.slice(r.start, r.end);
+    // Comments are DM notes: blank them (same length, line breaks kept) before parsing.
+    const slice = blankComments(body.slice(r.start, r.end));
     regionFacts.set(r.ord, extractBodyFacts(parseBody(slice), slice));
   }
 
