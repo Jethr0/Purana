@@ -13,7 +13,7 @@
     "lint": "eslint .",
     "typecheck": "pnpm -r --filter \"./packages/*\" --workspace-concurrency=1 exec tsc --noEmit -p tsconfig.test.json && tsc -b packages/core packages/adapter-node packages/cli",
     "licenses:check": "node scripts/check-licenses.mjs",
-    "bench": "echo \"no benchmarks yet\""
+    "bench": "vitest bench --run --config bench/vitest.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

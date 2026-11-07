@@ -284,3 +284,145 @@ ${fence}
     'assets/maren-vos.webp': new Uint8Array([82, 73, 70, 70, 0, 1, 2, 3, 87, 69, 66, 80]),
   };
 }
+
+const SYLLABLES = ['ba', 'ke', 'li', 'mo', 'nu', 'ra', 'se', 'ti', 'vo', 'za', 'du', 'fe', 'ga', 'hi', 'jo', 'ku'];
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+function mulberry32(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Unique pronounceable word for n: fixed-width base-16 syllables (at least three). */
+function syllableWord(n: number, minDigits = 3): string {
+  let out = '';
+  let rest = n;
+  let digits = 0;
+  while (digits < minDigits || rest > 0) {
+    out = SYLLABLES[rest % 16] + out;
+    rest = Math.floor(rest / 16);
+    digits++;
+  }
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+/**
+ * Deterministic synthetic world for tests and benchmarks. Reuses the sample world's settings and templates;
+ * names come from neutral invented syllables. About 5 wikilinks per entry (1% unresolved, 1% ambiguous via
+ * duplicate titles), relations, aliases, tags, cycling visibility, 20% nested visibility blocks,
+ * 0.5% invalid YAML and 0.5% missing ids.
+ */
+export function generateWorld(opts: { seed: number; entries: number; players?: number; groups?: number }): Record<string, string> {
+  const rng = mulberry32(opts.seed);
+  const int = (n: number) => Math.floor(rng() * n);
+  const pick = <T>(xs: readonly T[]): T => xs[int(xs.length)] as T;
+  const sample = sampleWorld();
+
+  let settings = sample['purana.yaml'] as string;
+  let players = ['ana', 'bo'];
+  let groups = ['party'];
+  if (opts.players !== undefined || opts.groups !== undefined) {
+    const np = Math.max(1, opts.players ?? 2);
+    const ng = Math.max(0, opts.groups ?? 1);
+    players = Array.from({ length: np }, (_, i) => `p${i + 1}`);
+    groups = Array.from({ length: ng }, (_, i) => `g${i + 1}`);
+    const viewers =
+      'viewers:\n  players:\n' +
+      players.map((p) => `    - id: ${p}\n      name: Player ${p}\n`).join('') +
+      (ng > 0
+        ? '  groups:\n' + groups.map((g) => `    - id: ${g}\n      name: Group ${g}\n      members: [${players.join(', ')}]\n`).join('')
+        : '');
+    settings = settings.replace(/viewers:\n[\s\S]*?(?=^ids:)/m, viewers);
+  }
+  const visibilities: string[] = ['dm', 'everyone', `[${players[0]}]`];
+  if (groups[0]) visibilities.push(`[${groups[0]}]`);
+
+  const n = opts.entries;
+  const regions = Array.from({ length: Math.max(4, Math.ceil(n / 250)) }, (_, i) => syllableWord(i * 7 + 1, 2));
+  const ulid = (i: number) => {
+    let tail = '';
+    let rest = i;
+    for (let k = 0; k < 8; k++) {
+      tail = CROCKFORD[rest % 32] + tail;
+      rest = Math.floor(rest / 32);
+    }
+    let rnd = '';
+    for (let k = 0; k < 8; k++) rnd += CROCKFORD[int(32)];
+    return `01JC9X4ZQ6${tail}${rnd}`;
+  };
+
+  // Kinds: 0 npc, 1 culture, 2 plain place/lore. Titles are unique except the deliberate twins.
+  const kind: number[] = [];
+  const title: string[] = [];
+  const dir: string[] = [];
+  const ids: string[] = [];
+  const cultures: number[] = [];
+  const npcs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = rng();
+    kind.push(r < 0.4 ? 0 : r < 0.5 ? 1 : 2);
+    ids.push(ulid(i));
+    title.push(`${syllableWord(int(4096), 2)} ${syllableWord(i)}`);
+    const region = pick(regions);
+    const k = kind[i];
+    dir.push(k === 0 ? `People/${region}/${pick(['North', 'South'])}` : k === 1 ? `Cultures/${region}` : `Places/${region}/${pick(['Coast', 'Inland', 'Hills'])}`);
+    if (k === 1) cultures.push(i);
+    if (k === 0) npcs.push(i);
+  }
+  // 1% twins: same title as the previous entry, different folder, so links to it are ambiguous.
+  const twins: number[] = [];
+  for (let i = 1; i < n; i += 100) {
+    title[i] = title[i - 1] as string;
+    dir[i] = `Twins/${regions[i % regions.length]}/${i % 2 === 0 ? 'East' : 'West'}`;
+    twins.push(i);
+  }
+
+  const files: Record<string, string> = { 'purana.yaml': settings };
+  for (const p of ['templates/npc.yaml', 'templates/culture.yaml']) files[p] = sample[p] as string;
+
+  for (let i = 0; i < n; i++) {
+    const roll = rng();
+    const invalid = roll < 0.005;
+    const missingId = !invalid && roll < 0.01;
+    const fm: string[] = [];
+    if (invalid) fm.push('id: [');
+    else if (!missingId) fm.push(`id: ${ids[i]}`);
+    if (!invalid) {
+      if (kind[i] === 0) {
+        fm.push('template: npc', 'template_version: 2');
+      } else if (kind[i] === 1) {
+        fm.push('template: culture', 'template_version: 1');
+      }
+      fm.push(`visibility: ${visibilities[i % visibilities.length]}`);
+      fm.push(`aliases: [Called ${syllableWord(i, 4)}]`);
+      fm.push(`tags: [${pick(regions).toLowerCase()}, ${pick(['trade', 'war', 'faith', 'craft'])}]`);
+      if (kind[i] === 0) {
+        if (cultures.length > 0) fm.push(`culture: ${ids[pick(cultures)] as string}`);
+        fm.push(`status: ${pick(['alive', 'dead', 'missing'])}`, `age: ${int(90)}`);
+        const allies = [pick(npcs), pick(npcs)].filter((j) => j !== i);
+        if (allies.length > 0) fm.push(`allies: [${[...new Set(allies)].map((j) => ids[j]).join(', ')}]`);
+      }
+    }
+
+    const links: string[] = [];
+    for (let k = 0; k < 5; k++) {
+      const r = rng();
+      if (r < 0.01) links.push(`[[Nowhere ${syllableWord(int(4096), 2)}]]`);
+      else if (r < 0.02 && twins.length > 0) links.push(`[[${title[pick(twins)] as string}]]`);
+      else links.push(`[[${title[int(n)] as string}]]`);
+    }
+    const body = [`# ${title[i] as string}`, '', `Notes on ${title[i] as string}. See ${links.slice(0, 3).join(', ')}.`, '', `Also ${links.slice(3).join(' and ')}.`];
+    if (rng() < 0.2) {
+      const inner = groups[0] ?? players[0];
+      body.push('', `%% purana:visible ${inner} %%`, 'A secret known to few.', '', `%% purana:visible dm %%`, 'Known only to the narrator.', '%% /purana:visible %%', '', '%% /purana:visible %%');
+    }
+    files[`${dir[i]}/${title[i]}.md`] = `---\n${fm.join('\n')}\n---\n\n${body.join('\n')}\n`;
+  }
+  return files;
+}

@@ -38,3 +38,16 @@ The Electron binary is not fetched by `pnpm install` (build scripts are not run)
 
 - FTS5 `trigram` `MATCH` needs at least 3 characters: `MATCH '港町'` (2 chars) returns no rows. The index still accelerates `LIKE '%港町%'`, so the search layer must use `LIKE` for 1-2 character CJK terms. The spec's check used the 2-char term; it was changed to a 3-char `MATCH` plus an explicit `LIKE` assertion.
 - `timeoutMs` only applies to read-only connections (child process kill). Read-write `all` is synchronous in-process; `maxRows` still applies.
+
+## Index performance
+
+`pnpm bench` (`bench/index-10k.bench.ts`) indexes a synthetic 10 000-entry world (`generateWorld({ seed: 1, entries: 10_000 })`) with the Node adapters on a temporary directory. It fails when a cold rebuild exceeds 30 s or a single-file body edit exceeds 200 ms (the spec section 14 targets).
+
+Measured on Node 24.22.2, macOS (Apple silicon):
+
+| Operation | Time |
+|---|---|
+| Cold `rebuild()` | 4707 ms |
+| Body edit via `updatePaths` | 53.0 ms |
+| Add one entry via `updatePaths` | 40.2 ms |
+| Rename one entry via `updatePaths` | 52.5 ms |
