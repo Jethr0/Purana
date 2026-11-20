@@ -18,6 +18,7 @@
 
 ## Global Constraints
 
+- UI end-to-end tests (spec §6) belong to the migration plan, not this spike; the spike page has no UI to test.
 - The spike code is **throwaway**: it lives under `spikes/` and is not imported by any package. The only production change is `runMany` (Task 1).
 - `packages/core/src` stays pure TypeScript; no Node, Electron, Tauri or DOM imports there.
 - Every new source file starts with `// SPDX-License-Identifier: AGPL-3.0-or-later` (`.ts`, `.tsx`, `.mjs`, `.rs`). Every commit uses `git commit -s`.
@@ -233,9 +234,10 @@ it('watcher forwards purana://fs events and dispose unsubscribes', async () => {
 ### Task 6: Shared scenario, worker host and in-app contract run
 
 **Files:**
-- Create: `spikes/shell-shared/{package.json,src/result.ts,src/scenario.ts,src/page.tsx}`, `spikes/tauri-shell/web/{index.html,src/main.tsx,src/worker.ts,src/contract-shim.ts,vite.config.ts}`
+- Create: `spikes/shell-shared/{package.json,src/result.ts,src/scenario.ts,src/page.tsx}`, `spikes/tauri-shell/web/{index.html,src/main.tsx,src/worker.ts,src/contract-shim.ts,vite.config.ts}`, `spikes/measure/make-world.mjs`
 
 **Interfaces:**
+- `make-world.mjs --entries <n> --out <dir>`: writes `generateWorld({ seed: 1, entries: n })` to disk plus `assets/probe.png` (a valid 16×16 PNG). Measurement worlds live under a path containing a space and non-ASCII (`…/Spike Worlds/Côte Brisée`).
 - `result.ts`:
 
 ```ts
@@ -254,7 +256,7 @@ export interface Measurement { shell: SpikeResult['shell']; os: SpikeResult['os'
 
 - [ ] **Step 1: Build** `pnpm --filter tauri-shell build` (Vite + `tauri build --debug`) — Expected: builds on macOS.
 - [ ] **Step 2: Contract run:** `PURANA_SPIKE_MODE=contract PURANA_SPIKE_OUT=/tmp/c.json <debug app>` — Expected: exit 0, `/tmp/c.json` has `contract.failed: 0` and `passed` equal to the number of contract tests in Plan 1's suite (case-exact stat included).
-- [ ] **Step 3: Scenario run** on a 1k world (`node spikes/measure/make-world.mjs --entries 1000 --out /tmp/w1k`, Task 8 provides the script; until then use `generateWorld` from a one-off script): `PURANA_SPIKE_MODE=scenario PURANA_SPIKE_WORLD=/tmp/w1k PURANA_SPIKE_OUT=/tmp/s.json <app>` — Expected: exit 0, `entries ≈ 1000`, `imageLoaded: true`.
+- [ ] **Step 3: Scenario run** on a 1k world (`node spikes/measure/make-world.mjs --entries 1000 --out "/tmp/Spike Worlds/Côte Brisée"`): `PURANA_SPIKE_MODE=scenario PURANA_SPIKE_WORLD="/tmp/Spike Worlds/Côte Brisée" PURANA_SPIKE_OUT=/tmp/s.json <app>` — Expected: exit 0, `entries ≈ 1000`, `imageLoaded: true`.
 - [ ] **Step 4: Commit** `git commit -s -m "spike(tauri): worker host, scenario and in-app contract run"`
 
 ---
@@ -277,15 +279,15 @@ export interface Measurement { shell: SpikeResult['shell']; os: SpikeResult['os'
 ### Task 8: Measurement, gate evaluation and CI
 
 **Files:**
-- Create: `spikes/measure/{make-world.mjs,measure.mjs,compare.mjs,compare.test.mjs}`, `.github/workflows/spike-shell.yml`
+- Create: `spikes/measure/{measure.mjs,compare.mjs,compare.test.mjs}`, `.github/workflows/spike-shell.yml`
 
 **Interfaces:**
-- `make-world.mjs --entries <n> --out <dir>`: writes `generateWorld({ seed: 1, entries: n })` to disk plus `assets/probe.png` (a valid 16×16 PNG); the measurement world path contains a space and non-ASCII (`…/Spike Worlds/Côte Brisée`).
+- Consumes: `make-world.mjs` (Task 6).
 - `measure.mjs --shell tauri|electron --app <launch command> --installer <file> --world <dir> --out <file>`: runs the app in `scenario` mode (records `SpikeResult`), then in `idle` mode; after the result file appears plus 30 s, sums resident memory of the app's process tree — on macOS also the `com.apple.WebKit.*` processes started after launch; on Windows via `Get-CimInstance Win32_Process` (`ParentProcessId`, `WorkingSetSize`); on Linux/macOS via `ps -A -o pid=,ppid=,rss=,lstart=,comm=` — then kills the tree; `installerBytes` = size of `--installer`; writes a `Measurement`.
 - `compare.mjs`: `evaluate(tauri: Measurement, electron: Measurement): { pass: boolean; checks: { name: string; value: number; limit: number; pass: boolean }[] }` with checks `coldRebuildMs < 30000`, `editMs < 200`, `installerBytes ≤ 0.25 × electron.installerBytes`, `idleMemoryBytes ≤ 0.5 × electron.idleMemoryBytes`, `contract.failed === 0`, `imageLoaded`; CLI prints a Markdown table and exits 1 on any failure.
 
 - [ ] **Step 1: Write failing tests** (`compare.test.mjs`, Vitest): a passing pair → `pass: true`, six checks; installer at exactly 25 % passes, 25.1 % fails; memory at exactly 50 % passes; `editMs: 200` fails (strict); missing `contract` fails.
-- [ ] **Step 2: Run** `pnpm vitest run spikes/measure` — Expected: FAIL. **Step 3: Implement** `compare.mjs`, then the two scripts. **Step 4: Run** — Expected: PASS.
+- [ ] **Step 2: Run** `pnpm vitest run spikes/measure` — Expected: FAIL. **Step 3: Implement** `compare.mjs`, then `measure.mjs`. **Step 4: Run** — Expected: PASS.
 - [ ] **Step 5: CI workflow** `spike-shell.yml` (manual `workflow_dispatch`), matrix `macos-latest`, `windows-latest`, `ubuntu-22.04`: install Node 24, pnpm, Rust stable, Linux packages for Tauri (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `xvfb`); `cargo test`; `cargo deny check licenses`; build both apps in release; `make-world --entries 10000`; contract run; `measure` both shells (Linux under `xvfb-run`); `compare`; upload all JSON and the compare table as artifacts; record `pkg-config --modversion webkit2gtk-4.1` on Linux.
 - [ ] **Step 6: Local macOS run:** release builds, then `make-world`, `measure` (both shells), `compare` — Expected: a printed table; note results.
 - [ ] **Step 7: Commit** `git commit -s -m "spike: measurement, gate evaluation and CI workflow"`
