@@ -6,6 +6,7 @@ import { createHostDatabase } from '../src/adapter-host/database.js';
 import { createHostFileStore } from '../src/adapter-host/file-store.js';
 import { createHostWatcher } from '../src/adapter-host/watcher.js';
 import { workerTransport } from '../src/adapter-host/transport.js';
+import { createBridge } from '../src/bridge-core.js';
 import type { Transport } from '../src/adapter-host/transport.js';
 
 type Call = { cmd: string; args?: Record<string, unknown>; body?: ArrayBuffer; headers?: Record<string, string> };
@@ -199,5 +200,121 @@ describe('workerTransport', () => {
     expect(got).toHaveLength(2);
     port1.close();
     port2.close();
+  });
+});
+
+describe('hardening', () => {
+  it('serialises transactions per connection', async () => {
+    const fake = fakeTransport(async (c) => {
+      await new Promise((r) => setTimeout(r, 1));
+      return c.cmd === 'db_open' ? 1 : { changes: 1 };
+    });
+    const conn = await createHostDatabase(fake.t).open(':memory:', 'readwrite');
+    const tx = () =>
+      conn.transaction(async () => {
+        await conn.run('a');
+        await conn.run('b');
+      });
+    await Promise.all([tx(), tx()]);
+    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual([
+      'db_begin', 'db_run', 'db_run', 'db_commit', 'db_begin', 'db_run', 'db_run', 'db_commit',
+    ]);
+  });
+
+  it('a rolled-back transaction lets the next one proceed', async () => {
+    const fake = fakeTransport((c) => (c.cmd === 'db_open' ? 1 : { changes: 1 }));
+    const conn = await createHostDatabase(fake.t).open(':memory:', 'readwrite');
+    const first = conn.transaction(async () => {
+      await conn.run('a');
+      throw new Error('boom');
+    });
+    const second = conn.transaction(async () => conn.run('b'));
+    await expect(first).rejects.toThrow('boom');
+    await second;
+    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual(['db_begin', 'db_run', 'db_rollback', 'db_begin', 'db_run', 'db_commit']);
+  });
+
+  it('encodes %, #, ? and spaces in the path header', async () => {
+    const fake = fakeTransport();
+    await createHostFileStore(fake.t).writeAtomic('a b/100%#why?.md', new Uint8Array([1]));
+    expect(fake.last.headers).toEqual({ 'x-purana-path': 'a%20b/100%25#why?.md' });
+  });
+
+  it('watcher is reference counted and double dispose is a no-op', () => {
+    const fake = fakeTransport();
+    const w = createHostWatcher(fake.t);
+    const a = w.watch('', () => {});
+    const b = w.watch('', () => {});
+    expect(fake.calls.map((c) => c.cmd)).toEqual(['watch_start']);
+    a.dispose();
+    a.dispose();
+    expect(fake.calls.map((c) => c.cmd)).toEqual(['watch_start']);
+    b.dispose();
+    expect(fake.calls.map((c) => c.cmd)).toEqual(['watch_start', 'watch_stop']);
+  });
+
+  it('close() rejects pending and later calls, and messageerror rejects pending', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const t = workerTransport(port1 as never);
+    const pending = t.call('never');
+    t.close('gone');
+    await expect(pending).rejects.toThrow('gone');
+    await expect(t.call('later')).rejects.toThrow('gone');
+    port1.close();
+    port2.close();
+
+    const listeners: Record<string, (e: unknown) => void> = {};
+    const t2 = workerTransport({ postMessage() {}, addEventListener: (type, l) => (listeners[type] = l as never) });
+    const p2 = t2.call('x');
+    listeners.messageerror!({});
+    await expect(p2).rejects.toThrow(/messageerror/);
+  });
+});
+
+describe('bridge', () => {
+  function setup(invoke: (cmd: string) => Promise<unknown>) {
+    const posted: unknown[] = [];
+    let handler!: (e: MessageEvent) => void;
+    let fsCb!: (p: unknown) => void;
+    let unlistened = false;
+    let removed = false;
+    const worker = {
+      postMessage(m: unknown) {
+        if ((m as { error?: unknown }).error instanceof Function) throw new DOMException('nope', 'DataCloneError');
+        posted.push(m);
+      },
+      addEventListener: (_: 'message', l: (e: MessageEvent) => void) => (handler = l),
+      removeEventListener: () => (removed = true),
+    };
+    const dispose = createBridge(worker, {
+      invoke: (cmd) => invoke(cmd),
+      listen: async (_e, cb) => {
+        fsCb = cb;
+        return () => (unlistened = true);
+      },
+    });
+    const send = (data: unknown) => handler({ data } as MessageEvent);
+    return { posted, send, dispose, fire: (p: unknown) => fsCb(p), state: () => ({ unlistened, removed }) };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  it('replies with a plain io error when the reply is not cloneable', async () => {
+    const b = setup(() => Promise.reject(() => 1));
+    b.send({ id: 3, cmd: 'x' });
+    await tick();
+    expect(b.posted).toEqual([{ id: 3, ok: false, error: { kind: 'io', message: expect.stringContaining('nope') } }]);
+  });
+
+  it('forwards values and events, and dispose unlistens and stops handling', async () => {
+    const b = setup(async () => 42);
+    b.send({ id: 1, cmd: 'x' });
+    await tick();
+    b.fire({ type: 'add', path: 'a' });
+    expect(b.posted).toEqual([{ id: 1, ok: true, value: 42 }, { event: 'purana://fs', payload: { type: 'add', path: 'a' } }]);
+    b.dispose();
+    await tick();
+    expect(b.state()).toEqual({ unlistened: true, removed: true });
+    b.fire({ type: 'add', path: 'b' });
+    expect(b.posted).toHaveLength(2);
   });
 });

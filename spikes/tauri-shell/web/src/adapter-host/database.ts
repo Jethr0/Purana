@@ -15,6 +15,7 @@ export function createHostDatabase(t: Transport): Database {
 function hostConnection(t: Transport, h: number): DbConnection {
   // One call in flight per handle, in issue order.
   let tail: Promise<unknown> = Promise.resolve();
+  let txTail: Promise<unknown> = Promise.resolve();
   const queued = <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     const p = tail.then(() => callMapped<T>(t, cmd, { h, ...args }));
     tail = p.catch(() => undefined);
@@ -29,17 +30,30 @@ function hostConnection(t: Transport, h: number): DbConnection {
     runMany: (sql, rows) => queued('db_run_many', { sql, rows }),
     all: <T>(sql: string, params: unknown[] = [], opts?: { timeoutMs?: number; maxRows?: number }) =>
       queued<T[]>('db_all', { sql, params, timeoutMs: opts?.timeoutMs, maxRows: opts?.maxRows }),
+    /**
+     * Transactions on one connection run one after another (SQLite has no nested BEGIN); the running
+     * transaction's own calls go through the queue. Plain calls from other callers may still interleave
+     * inside a transaction, as with the Node adapter; the core's index queues its own writes.
+     */
     async transaction(fn) {
-      await queued<void>('db_begin');
-      let result;
+      const prev = txTail;
+      let release!: () => void;
+      txTail = new Promise<void>((r) => (release = r));
+      await prev;
       try {
-        result = await fn();
-      } catch (e) {
-        await queued<void>('db_rollback');
-        throw e;
+        await queued<void>('db_begin');
+        let result;
+        try {
+          result = await fn();
+        } catch (e) {
+          await queued<void>('db_rollback');
+          throw e;
+        }
+        await queued<void>('db_commit');
+        return result;
+      } finally {
+        release();
       }
-      await queued<void>('db_commit');
-      return result;
     },
     async close() {
       await queued<void>('db_close');
