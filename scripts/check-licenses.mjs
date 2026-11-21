@@ -21,7 +21,8 @@ const ALLOWED = new Set([
 
 // The root package has only devDependencies, so a root-level listing is always empty. List the
 // production dependencies of every workspace package instead (pnpm merges them into one object).
-const run = spawnSync('pnpm -r --filter "./packages/*" licenses list --json --prod', {
+// The spikes are included too: the Tauri spike ships its dependencies inside the app it measures.
+const run = spawnSync('pnpm -r --filter "./packages/*" --filter "./spikes/*" licenses list --json --prod', {
   encoding: 'utf8',
   shell: true,
   maxBuffer: 64 * 1024 * 1024,
@@ -41,7 +42,8 @@ if (checked.length === 0) {
 }
 const offenders = [];
 for (const [license, pkgs] of Object.entries(byLicense)) {
-  if (ALLOWED.has(license)) continue;
+  // A plain SPDX `A OR B` expression (no AND, no WITH) lets us pick any one alternative.
+  if (!/\b(AND|WITH)\b/.test(license) && license.split(/\s+OR\s+/).some((l) => ALLOWED.has(l.replace(/^\(|\)$/g, '')))) continue;
   for (const pkg of pkgs) offenders.push(`${pkg.name}@${(pkg.versions ?? []).join(',')}: ${license}`);
 }
 
