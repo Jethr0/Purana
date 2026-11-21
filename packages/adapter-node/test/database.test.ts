@@ -141,4 +141,33 @@ await ro.close();
     execFileSync(process.execPath, [script], { timeout: 20_000, stdio: 'pipe' });
     expect(Date.now() - t0).toBeLessThan(15_000);
   }, 30_000);
+
+  it('runMany inserts every row and sums changes', async () => {
+    const c = await db.open(':memory:', 'readwrite');
+    await c.exec('CREATE TABLE t (a INTEGER, b TEXT)');
+    const rows = Array.from({ length: 1000 }, (_, i) => [i, `r${i}`]);
+    expect(await c.runMany('INSERT INTO t VALUES (?, ?)', rows)).toEqual({ changes: 1000 });
+    expect(await c.all('SELECT count(*) AS n FROM t')).toEqual([{ n: 1000 }]);
+    await c.close();
+  });
+
+  it('runMany is all-or-nothing, also inside an outer transaction', async () => {
+    const c = await db.open(':memory:', 'readwrite');
+    await c.exec('CREATE TABLE u (a INTEGER UNIQUE)');
+    await expect(c.runMany('INSERT INTO u VALUES (?)', [[1], [1]])).rejects.toThrow();
+    expect(await c.all('SELECT count(*) AS n FROM u')).toEqual([{ n: 0 }]);
+    await c.transaction(async () => {
+      await c.run('INSERT INTO u VALUES (10)');
+      await expect(c.runMany('INSERT INTO u VALUES (?)', [[2], [10]])).rejects.toThrow();
+      await c.runMany('INSERT INTO u VALUES (?)', [[3]]);
+    });
+    expect(await c.all('SELECT a FROM u ORDER BY a')).toEqual([{ a: 3 }, { a: 10 }]);
+    await c.close();
+  });
+
+  it('runMany rejects on a readonly connection', async () => {
+    const c = await db.open(tmpFile, 'readonly');
+    await expect(c.runMany('INSERT INTO t VALUES (?)', [[1]])).rejects.toThrow();
+    await c.close();
+  });
 });

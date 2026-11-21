@@ -22,6 +22,7 @@ import {
   insertFile,
   insertGenerator,
   insertProblems,
+  RowBuffer,
   insertTemplate,
 } from './writer.js';
 
@@ -305,6 +306,7 @@ export async function applyIncremental(
       [...dirty].flatMap((p) => (snap.entryAt.has(p) ? [snap.entryAt.get(p)!] : [])),
     );
     const problems: Problem[] = [];
+    const buf = new RowBuffer();
     for (const p of [...dirty].sort(byCodePoint)) {
       const r = states.get(p);
       const kind = kindOf(p);
@@ -316,24 +318,25 @@ export async function applyIncremental(
       }
       if (kind === 'template') {
         const id = p.slice('templates/'.length, -'.yaml'.length);
-        await insertFile(c, r.meta, 'template', null);
+        insertFile(buf, r.meta, 'template', null);
         const t = templates.get(id);
         if (t) await insertTemplate(c, id, t);
         problems.push(...(templateProblems.get(p) ?? []));
       } else if (kind === 'markdown') {
         const e = facts.get(p)!;
         const isEntry = keptEntrySet.has(e);
-        await insertFile(c, r.meta, fileKind(kind, keptGenerators.has(e)), isEntry && e.hasId ? e.id : null);
+        insertFile(buf, r.meta, fileKind(kind, keptGenerators.has(e)), isEntry && e.hasId ? e.id : null);
         if (e.hasId) after.set(p, { sha: r.meta.sha256, id: e.id });
-        if (isEntry) problems.push(...(await insertEntry(c, e, linkCatalog, realIds)));
+        if (isEntry) problems.push(...(await insertEntry(c, buf, e, linkCatalog, realIds)));
         if (keptGenerators.has(e)) await insertGenerator(c, e);
         problems.push(...e.problems);
       } else {
-        await insertFile(c, r.meta, fileKind(kind), null);
+        insertFile(buf, r.meta, fileKind(kind), null);
         if (kind === 'asset') await insertAsset(c, r.meta);
       }
     }
-    await insertProblems(c, problems);
+    insertProblems(buf, problems);
+    await buf.flush(c);
     for (const m of mtimeOnly) {
       if (dirty.has(m.path)) continue;
       await c.run(`UPDATE files SET size = ?, mtime_ms = ? WHERE path = ?`, [m.size, m.mtimeMs, m.path]);

@@ -473,6 +473,11 @@ describe('incremental sync equivalence', () => {
             if (/^\s*INSERT/i.test(s) && ++inserts >= failAt) return Promise.reject(new Error('boom'));
             return real.run(s, p);
           },
+          runMany(s, rows) {
+            inserts += rows.length; // each row counts as one INSERT
+            if (/^\s*INSERT/i.test(s) && inserts >= failAt) return Promise.reject(new Error('boom'));
+            return real.runMany(s, rows);
+          },
         };
       },
     };

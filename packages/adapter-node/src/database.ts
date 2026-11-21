@@ -47,6 +47,22 @@ class ReadWriteConnection implements DbConnection {
     const r = this.#db.prepare(sql).run(...(params as SQLInputValue[]));
     return { changes: Number(r.changes) };
   }
+  async runMany(sql: string, rows: unknown[][]): Promise<{ changes: number }> {
+    if (rows.length === 0) return { changes: 0 };
+    const stmt = this.#db.prepare(sql);
+    // A savepoint (not BEGIN) so this nests inside an outer transaction and rolls back only its own rows.
+    this.#db.exec('SAVEPOINT run_many');
+    try {
+      let changes = 0;
+      for (const row of rows) changes += Number(stmt.run(...(row as SQLInputValue[])).changes);
+      this.#db.exec('RELEASE run_many');
+      return { changes };
+    } catch (e) {
+      this.#db.exec('ROLLBACK TO run_many');
+      this.#db.exec('RELEASE run_many');
+      throw e;
+    }
+  }
   async all<T>(sql: string, params: unknown[] = [], opts: AllOpts = {}): Promise<T[]> {
     return limitRows<T>(this.#db.prepare(sql), params, opts.maxRows);
   }
@@ -139,6 +155,9 @@ class ReadOnlyConnection implements DbConnection {
     throw new Error('Cannot exec on a read-only connection');
   }
   async run(): Promise<{ changes: number }> {
+    throw new Error('Cannot run write statements on a read-only connection');
+  }
+  async runMany(): Promise<{ changes: number }> {
     throw new Error('Cannot run write statements on a read-only connection');
   }
   all<T>(sql: string, params: unknown[] = [], opts: AllOpts = {}): Promise<T[]> {

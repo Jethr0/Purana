@@ -47,6 +47,8 @@ export interface Database {
 export interface DbConnection {
   exec(sql: string): Promise<void>;
   run(sql: string, params?: unknown[]): Promise<{ changes: number }>;
+  /** Runs `sql` once per row of `rows`, atomically (all or nothing; nests inside `transaction`). Returns the summed changes. */
+  runMany(sql: string, rows: unknown[][]): Promise<{ changes: number }>;
   all<T>(
     sql: string,
     params?: unknown[],

@@ -31,8 +31,23 @@ export const catalogEntry = (e: EntryFacts): CatalogEntry => ({
   id: e.id, path: e.file.path, title: e.title, aliases: e.aliases,
 });
 
-export async function insertFile(c: DbConnection, f: FileMeta, kind: string, entryId: string | null): Promise<void> {
-  await c.run(`INSERT INTO files (path, kind, size, mtime_ms, sha256, entry_id) VALUES (?,?,?,?,?,?)`, [
+/** Collects rows per INSERT statement so a write round can send each table in one `runMany`. */
+export class RowBuffer {
+  #rows = new Map<string, unknown[][]>();
+  add(sql: string, row: unknown[]): void {
+    const rows = this.#rows.get(sql);
+    if (rows) rows.push(row);
+    else this.#rows.set(sql, [row]);
+  }
+  async flush(c: DbConnection): Promise<void> {
+    const pending = [...this.#rows];
+    this.#rows.clear();
+    for (const [sql, rows] of pending) await c.runMany(sql, rows);
+  }
+}
+
+export function insertFile(buf: RowBuffer, f: FileMeta, kind: string, entryId: string | null): void {
+  buf.add(`INSERT INTO files (path, kind, size, mtime_ms, sha256, entry_id) VALUES (?,?,?,?,?,?)`, [
     f.path, kind, f.size, f.mtimeMs, f.sha256, entryId,
   ]);
 }
@@ -51,9 +66,9 @@ export async function insertAsset(c: DbConnection, a: FileMeta): Promise<void> {
   await c.run(`INSERT INTO assets (path, media_type, sha256) VALUES (?,?,?)`, [a.path, mediaType(a.path), a.sha256]);
 }
 
-export async function insertProblems(c: DbConnection, problems: readonly Problem[]): Promise<void> {
+export function insertProblems(buf: RowBuffer, problems: readonly Problem[]): void {
   for (const p of problems) {
-    await c.run(`INSERT INTO problems (path, code, severity, message, start_offset, data) VALUES (?,?,?,?,?,?)`, [
+    buf.add(`INSERT INTO problems (path, code, severity, message, start_offset, data) VALUES (?,?,?,?,?,?)`, [
       p.path, p.code, p.severity, p.message, p.startOffset ?? null,
       p.data === undefined ? null : JSON.stringify(p.data),
     ]);
@@ -66,6 +81,7 @@ export async function insertProblems(c: DbConnection, problems: readonly Problem
  */
 export async function insertEntry(
   c: DbConnection,
+  buf: RowBuffer,
   e: EntryFacts,
   catalog: LinkCatalog,
   entryIds: ReadonlySet<string>,
@@ -79,23 +95,23 @@ export async function insertEntry(
       JSON.stringify(e.fields), e.source, e.bodySha256, e.hasId ? 1 : 0, e.file.mtimeMs,
     ],
   );
-  for (const a of e.aliases) await c.run(`INSERT INTO aliases (entry_id, alias) VALUES (?,?)`, [e.id, a]);
-  for (const t of e.tags) await c.run(`INSERT INTO tags (entry_id, tag) VALUES (?,?)`, [e.id, t]);
+  for (const a of e.aliases) buf.add(`INSERT INTO aliases (entry_id, alias) VALUES (?,?)`, [e.id, a]);
+  for (const t of e.tags) buf.add(`INSERT INTO tags (entry_id, tag) VALUES (?,?)`, [e.id, t]);
   for (const r of e.regions) {
     if (r.isMarker) continue;
-    await c.run(`INSERT INTO blocks (entry_id, ord, start_offset, end_offset, visibility) VALUES (?,?,?,?,?)`, [
+    buf.add(`INSERT INTO blocks (entry_id, ord, start_offset, end_offset, visibility) VALUES (?,?,?,?,?)`, [
       e.id, r.ord, r.start, r.end, audienceToJson(r.audience),
     ]);
   }
   for (const row of e.fts) {
     const params = [e.id, row.part, row.blockOrd, row.title, row.aliases, row.body, row.fields];
     for (const t of ['fts_words', 'fts_trigram']) {
-      await c.run(`INSERT INTO ${t} (entry_id, part, block_ord, title, aliases, body, fields) VALUES (?,?,?,?,?,?,?)`, params);
+      buf.add(`INSERT INTO ${t} (entry_id, part, block_ord, title, aliases, body, fields) VALUES (?,?,?,?,?,?,?)`, params);
     }
   }
   for (const r of e.relations) {
     if (!entryIds.has(r.dstId)) continue;
-    await c.run(`INSERT INTO relations (src_id, field, dst_id, label, inverse_label, ord) VALUES (?,?,?,?,?,?)`, [
+    buf.add(`INSERT INTO relations (src_id, field, dst_id, label, inverse_label, ord) VALUES (?,?,?,?,?,?)`, [
       e.id, r.field, r.dstId, r.label, r.inverseLabel, r.ord,
     ]);
   }
@@ -103,7 +119,7 @@ export async function insertEntry(
     const res = resolveLink(l, e.file.path, catalog);
     const status = res.status === 'resolved-asset' ? 'resolved' : res.status;
     const target = res.status === 'resolved' ? res.id : null;
-    await c.run(
+    buf.add(
       `INSERT INTO links (src_id, block_ord, kind, raw, target_id, target_key, status, start_offset) VALUES (?,?,?,?,?,?,?,?)`,
       [e.id, l.regionOrd, l.kind, l.raw, target, linkTargetKey(l, e.file.path), status, l.start],
     );
@@ -157,18 +173,20 @@ export async function writeScan(
 
     const generatorPaths = new Set(scan.generators.map((g) => g.file.path));
     const entryIds = new Map(scan.entries.filter((e) => e.hasId).map((e) => [e.file.path, e.id]));
+    const buf = new RowBuffer();
     for (const f of scan.files) {
-      await insertFile(c, f, fileKind(f.kind, generatorPaths.has(f.path)), entryIds.get(f.path) ?? null);
+      insertFile(buf, f, fileKind(f.kind, generatorPaths.has(f.path)), entryIds.get(f.path) ?? null);
     }
     for (const [id, t] of scan.templates) await insertTemplate(c, id, t);
     for (const g of scan.generators) await insertGenerator(c, g);
     for (const a of scan.assets) await insertAsset(c, a);
 
     const entryIdSet = new Set(entryIds.values());
-    for (const e of scan.entries) problems.push(...(await insertEntry(c, e, catalog, entryIdSet)));
+    for (const e of scan.entries) problems.push(...(await insertEntry(c, buf, e, catalog, entryIdSet)));
 
     // Quarantined files: files table (already written) and problems only.
-    await insertProblems(c, problems);
+    insertProblems(buf, problems);
+    await buf.flush(c);
 
     await c.run(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`, [meta.schemaVersion]);
     await c.run(`INSERT INTO meta (key, value) VALUES ('built_at', ?)`, [meta.builtAt]);
