@@ -1,0 +1,16 @@
+{
+  "name": "tauri-shell",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --debug",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
+    "vite": "8.3.6"
+  }
+}

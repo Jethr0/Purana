@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Rust dependencies must be AGPL-compatible. Mirrors the allowlist in scripts/check-licenses.mjs.
+
+[graph]
+# Check the dependency graph of every desktop OS the spike targets, not only the host.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "0BSD",
+    "CC0-1.0",
+    "MPL-2.0",
+    # Additions beyond scripts/check-licenses.mjs, each needed by Tauri's dependency tree:
+    "Unicode-3.0", # icu_*, zerovec, yoke, tinystr, litemap, writeable (via url/idna); unicode-ident (via proc-macro2)
+    "Zlib",        # foldhash (via dom_query in tauri-utils)
+]
+# The allowlist mirrors the npm one, so some entries may go unused here.
+unused-allowed-license = "allow"
+confidence-threshold = 0.9
+exceptions = [
+    # Linux build-time only (system-deps -> cfg-expr for the GTK -sys crates); the LLVM exception is permissive.
+    { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
+
+[licenses.private]
+# The spike crate itself (AGPL-3.0-or-later, publish = false) is ours, not a dependency.
+ignore = true
