@@ -74,9 +74,10 @@ Total idle memory per launch, in MB (footprint is the gate metric):
 | 0 | 251.0 | 632.9 | 129.8 | 561.2 |
 | 1 | 163.9 | 649.0 | 128.9 | 555.6 |
 | 2 | 231.9 | 654.5 | 125.3 | 558.7 |
-| **Median** | **231.9** | **654.5** | **128.9** | **558.7** |
+| **Median launch (gate metric)** | **231.9** | | **128.9** | |
+| RSS of the median launch (not gated) | | 654.5 | | 555.6 |
 
-(The median launch is chosen by footprint, so the RSS shown for the Electron median launch in `electron.json` is 555.6; the RSS column median above is the median of that column and is shown only for information.)
+The median launch is the one in the middle when launches are ordered by footprint. The RSS row shows that same launch's RSS, not the median of the RSS column.
 
 Per-process breakdown, footprint / RSS in MiB, for each of the three launches:
 
@@ -95,7 +96,7 @@ Per-process breakdown, footprint / RSS in MiB, for each of the three launches:
 - The Rust app process is not the problem. It holds about 53 MB, similar to Electron's main process (about 45 MB). SQLite is not the cost.
 - The gap is the **WebKit WebContent process**. In Tauri the core runs in a Web Worker inside the web view, so WebContent keeps the core's JavaScript heap after it has indexed 10 000 entries: 87 to 168 MiB. In Electron the renderer holds 18 to 19 MiB and the core lives in a separate utility process (about 28 MiB).
 - Tauri's total swings from 164 to 251 MB between launches, and the swing comes only from WebContent (it depends on when JavaScript garbage collection happens). Electron stays within 125 to 130 MB. So the Tauri median is a noisy estimate. It does not change the verdict: all three Tauri launches fail the gate, and the best one is 1.27x Electron's median.
-- The idle-memory sampling was very stable inside each launch (spread under 0.003 %).
+- The idle-memory sampling was very stable inside each launch (spread under 0.1 %).
 
 ## Gate outcome per OS
 
@@ -124,7 +125,7 @@ Because the macOS memory gate already failed, these runs are now informational: 
 
 ## Other findings that matter for any migration
 
-- **World-folder confinement held.** The Rust file commands stayed inside the world folder against every escape attempt tried on macOS.
+- **World-folder confinement held on macOS.** An adversarial review of the Rust shell on macOS tried path traversal (including percent-encoded), absolute and Windows-style paths, backslashes, NUL, Unicode look-alikes, symlinks (file, directory, chains, loops, dangling), case games, rename/write through links and export-grant prefix tricks; none escaped. Windows and Linux were not tested.
 - **File-store contract passed 14/14** inside the running Tauri app.
 - **Installer** is 4.1 MB against 121 MB for Electron (3.4 %).
 - **Cold build** is 9.8 s in Tauri against about 3.3 s in Electron, which is the cost of IPC on every write. Both are well inside the 30 s gate.
@@ -134,6 +135,6 @@ Because the macOS memory gate already failed, these runs are now informational: 
 This record does not recommend one. Each option with its trade-off:
 
 - **Stay on Electron.** Lowest memory in this test and no new risk, but a 121 MB installer.
-- **Accept the Tauri result.** About 30x smaller installer, but roughly 100 MB more idle memory than Electron in this run (231.9 vs 128.9 MB) and a changed gate, since 0.5x was not met.
+- **Accept the Tauri result.** About 29x smaller installer, but roughly 100 MB more idle memory than Electron in this run (231.9 vs 128.9 MB) and would need the 0.5x memory threshold relaxed.
 - **Follow-up spike on WebContent retention.** For example terminate the core worker after indexing, or run the core outside the web view. May close most of the gap, but adds work and the result is not guaranteed.
 - **Measure Wails.** It uses the same operating-system web view, so I expect the same WebContent behaviour. That is an expectation, not a measurement.
