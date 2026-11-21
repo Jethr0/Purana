@@ -7,10 +7,16 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build --debug",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6",
     "vite": "8.3.6"
+  },
+  "dependencies": {
+    "@purana/core": "workspace:*",
+    "@tauri-apps/api": "2.9.1"
   }
 }

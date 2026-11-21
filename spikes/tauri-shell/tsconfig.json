@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "lib": ["ES2023", "DOM"],
+    "paths": { "@purana/core": ["../../packages/core/src/index.ts"] },
+    "types": ["node"]
+  },
+  "include": ["web/src", "web/test"]
+}
