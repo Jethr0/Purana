@@ -13,7 +13,7 @@
     "withGlobalTauri": false,
     "windows": [{ "label": "main", "title": "Purana shell spike", "width": 900, "height": 600 }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' purana-asset: http://purana-asset.localhost; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

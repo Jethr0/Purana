@@ -20,6 +20,12 @@ fn main() {
             "db_run_many",
             "db_all",
             "db_close",
+            "watch_start",
+            "watch_stop",
+            "spike_config",
+            "spike_report",
+            "spike_exit",
+            "spike_reset_temp_world",
         ]),
     ))
     .expect("failed to run tauri-build");
