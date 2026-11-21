@@ -15,7 +15,7 @@ export function createHostDatabase(t: Transport): Database {
 function hostConnection(t: Transport, h: number): DbConnection {
   // One call in flight per handle, in issue order.
   let tail: Promise<unknown> = Promise.resolve();
-  let txTail: Promise<unknown> = Promise.resolve();
+  let txActive = false;
   const queued = <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     const p = tail.then(() => callMapped<T>(t, cmd, { h, ...args }));
     tail = p.catch(() => undefined);
@@ -31,15 +31,14 @@ function hostConnection(t: Transport, h: number): DbConnection {
     all: <T>(sql: string, params: unknown[] = [], opts?: { timeoutMs?: number; maxRows?: number }) =>
       queued<T[]>('db_all', { sql, params, timeoutMs: opts?.timeoutMs, maxRows: opts?.maxRows }),
     /**
-     * Transactions on one connection run one after another (SQLite has no nested BEGIN); the running
-     * transaction's own calls go through the queue. Plain calls from other callers may still interleave
-     * inside a transaction, as with the Node adapter; the core's index queues its own writes.
+     * One transaction at a time per connection, as with the Node adapter: a nested or concurrent
+     * transaction() rejects immediately (no db_begin sent) and leaves the active one untouched. The
+     * core never nests or overlaps transactions on one connection. Plain calls from other callers may
+     * still interleave inside a transaction.
      */
     async transaction(fn) {
-      const prev = txTail;
-      let release!: () => void;
-      txTail = new Promise<void>((r) => (release = r));
-      await prev;
+      if (txActive) throw new Error('A transaction is already active on this connection');
+      txActive = true;
       try {
         await queued<void>('db_begin');
         let result;
@@ -52,7 +51,7 @@ function hostConnection(t: Transport, h: number): DbConnection {
         await queued<void>('db_commit');
         return result;
       } finally {
-        release();
+        txActive = false;
       }
     },
     async close() {

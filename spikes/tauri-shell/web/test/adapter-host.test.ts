@@ -204,34 +204,45 @@ describe('workerTransport', () => {
 });
 
 describe('hardening', () => {
-  it('serialises transactions per connection', async () => {
+  it('rejects a nested transaction without touching the outer one', async () => {
+    const fake = fakeTransport((c) => (c.cmd === 'db_open' ? 1 : { changes: 1 }));
+    const conn = await createHostDatabase(fake.t).open(':memory:', 'readwrite');
+    let inner: unknown;
+    await conn.transaction(async () => {
+      inner = await conn.transaction(async () => 1).catch((e) => e);
+    });
+    expect(inner).toBeInstanceOf(Error);
+    expect((inner as Error).message).toMatch(/transaction is already active on this connection/);
+    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual(['db_begin', 'db_commit']);
+  });
+
+  it('rejects a concurrent transaction immediately; the first commits; a third then works', async () => {
     const fake = fakeTransport(async (c) => {
       await new Promise((r) => setTimeout(r, 1));
       return c.cmd === 'db_open' ? 1 : { changes: 1 };
     });
     const conn = await createHostDatabase(fake.t).open(':memory:', 'readwrite');
-    const tx = () =>
-      conn.transaction(async () => {
-        await conn.run('a');
-        await conn.run('b');
-      });
-    await Promise.all([tx(), tx()]);
-    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual([
-      'db_begin', 'db_run', 'db_run', 'db_commit', 'db_begin', 'db_run', 'db_run', 'db_commit',
-    ]);
-  });
-
-  it('a rolled-back transaction lets the next one proceed', async () => {
-    const fake = fakeTransport((c) => (c.cmd === 'db_open' ? 1 : { changes: 1 }));
-    const conn = await createHostDatabase(fake.t).open(':memory:', 'readwrite');
     const first = conn.transaction(async () => {
       await conn.run('a');
-      throw new Error('boom');
+      await conn.run('b');
     });
-    const second = conn.transaction(async () => conn.run('b'));
-    await expect(first).rejects.toThrow('boom');
-    await second;
-    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual(['db_begin', 'db_run', 'db_rollback', 'db_begin', 'db_run', 'db_commit']);
+    const second = conn.transaction(async () => 1);
+    await expect(second).rejects.toThrow(/transaction is already active on this connection/);
+    await first;
+    await conn.transaction(async () => conn.run('c'));
+    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual(['db_begin', 'db_run', 'db_run', 'db_commit', 'db_begin', 'db_run', 'db_commit']);
+  });
+
+  it('a rolled-back transaction frees the connection for the next one', async () => {
+    const fake = fakeTransport((c) => (c.cmd === 'db_open' ? 1 : { changes: 1 }));
+    const conn = await createHostDatabase(fake.t).open(':memory:', 'readwrite');
+    await expect(
+      conn.transaction(async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    await conn.transaction(async () => conn.run('b'));
+    expect(fake.calls.slice(1).map((c) => c.cmd)).toEqual(['db_begin', 'db_rollback', 'db_begin', 'db_run', 'db_commit']);
   });
 
   it('encodes %, #, ? and spaces in the path header', async () => {
