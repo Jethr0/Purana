@@ -2,13 +2,14 @@
 //! SQLite handles for the TypeScript core's index adapter. Semantics follow Plan 1's Node `DbConnection`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{Connection, InterruptHandle, OpenFlags};
+use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use tauri::State;
@@ -71,6 +72,8 @@ struct Handle {
     /// `None` once closed.
     conn: Mutex<Option<Connection>>,
     interrupt: InterruptHandle,
+    /// Set by `close`; queries check it before stepping.
+    closing: AtomicBool,
 }
 
 impl Handle {
@@ -112,15 +115,14 @@ impl Db {
             let flags = match mode {
                 Mode::ReadWrite => OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
                 Mode::ReadOnly => OpenFlags::SQLITE_OPEN_READ_ONLY,
-            } | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_URI;
+            } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             let conn = Connection::open_with_flags(abs, flags).map_err(sql_err)?;
             if mode == Mode::ReadWrite {
                 conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())).map_err(sql_err)?;
             }
             conn
         };
-        let handle = Arc::new(Handle { interrupt: conn.get_interrupt_handle(), conn: Mutex::new(Some(conn)) });
+        let handle = Arc::new(Handle { interrupt: conn.get_interrupt_handle(), closing: AtomicBool::new(false), conn: Mutex::new(Some(conn)) });
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.table).insert(id, handle);
         Ok(id)
@@ -184,13 +186,23 @@ impl Db {
     ) -> Result<Vec<Row>, ShellError> {
         let params = to_params(params)?;
         let handle = self.get(h)?;
+        let interrupted = Cell::new(false);
+        let step_err = |e: rusqlite::Error| {
+            if matches!(&e, rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::OperationInterrupted) {
+                interrupted.set(true);
+            }
+            sql_err(e)
+        };
         let query = |c: &Connection| -> Result<Vec<Row>, ShellError> {
             let mut stmt = c.prepare(sql).map_err(sql_err)?;
             let names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
-            let mut rows = stmt.query(rusqlite::params_from_iter(params)).map_err(sql_err)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(params)).map_err(&step_err)?;
             let mut out = Vec::new();
             while max_rows.is_none_or(|m| out.len() < m) {
-                let Some(row) = rows.next().map_err(sql_err)? else { break };
+                if handle.closing.load(Ordering::SeqCst) {
+                    return Err(ShellError::Sql { message: "handle closed".into() });
+                }
+                let Some(row) = rows.next().map_err(&step_err)? else { break };
                 let mut m = Map::new();
                 for (i, name) in names.iter().enumerate() {
                     m.insert(name.clone(), from_sql(row.get_ref(i).map_err(sql_err)?)?);
@@ -202,27 +214,27 @@ impl Db {
         let Some(ms) = timeout_ms else {
             return handle.with(query).map_err(|e| unknown(e, h));
         };
-        // Timer thread: interrupts the connection when `ms` elapses, unless cancelled first. It is
-        // always joined before the connection lock is released, so a late interrupt can never hit a
-        // later query on this handle.
-        let (cancel, cancelled) = mpsc::channel::<()>();
-        let timer = {
-            let handle = Arc::clone(&handle);
-            std::thread::spawn(move || {
-                if cancelled.recv_timeout(Duration::from_millis(ms)) == Err(mpsc::RecvTimeoutError::Timeout) {
-                    handle.interrupt.interrupt();
-                    true
-                } else {
-                    false
-                }
-            })
-        };
         let result = handle.with(|c| {
+            // Timer thread, started only now that this call holds the connection lock (so the deadline
+            // is measured from lock acquisition and cannot interrupt another caller's query). It is
+            // joined before the lock is released, so a late interrupt cannot hit a later query.
+            let (cancel, cancelled) = mpsc::channel::<()>();
+            let timer = {
+                let handle = Arc::clone(&handle);
+                std::thread::spawn(move || {
+                    if cancelled.recv_timeout(Duration::from_millis(ms)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                        handle.interrupt.interrupt();
+                        true
+                    } else {
+                        false
+                    }
+                })
+            };
             let r = query(c);
             let _ = cancel.send(());
             let fired = timer.join().unwrap_or(false);
             match r {
-                Err(ShellError::Sql { .. }) if fired => Err(ShellError::QueryTimeout),
+                Err(ShellError::Sql { .. }) if fired && interrupted.get() => Err(ShellError::QueryTimeout),
                 r => r,
             }
         });
@@ -232,8 +244,17 @@ impl Db {
     /// Interrupts any running query on the handle, then closes it. Unknown handle: `UnknownHandle`.
     pub fn close(&self, h: u32) -> Result<(), ShellError> {
         let handle = lock(&self.table).remove(&h).ok_or(ShellError::UnknownHandle { handle: h })?;
-        handle.interrupt.interrupt();
-        drop(lock(&handle.conn).take());
+        handle.closing.store(true, Ordering::SeqCst);
+        // `interrupt` does nothing while a query is still preparing/binding, so keep interrupting until
+        // the lock is ours.
+        loop {
+            handle.interrupt.interrupt();
+            match handle.conn.try_lock() {
+                Ok(mut g) => break drop(g.take()),
+                Err(std::sync::TryLockError::Poisoned(e)) => break drop(e.into_inner().take()),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
         Ok(())
     }
 
@@ -352,6 +373,10 @@ mod tests {
     fn count(db: &Db, h: u32) -> i64 {
         db.all(h, "SELECT count(*) AS n FROM t", &[], None, None).unwrap()[0]["n"].as_i64().unwrap()
     }
+
+    // Takes roughly one second or more; bounded so it always finishes.
+    const SLOW: &str =
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 5000000) SELECT count(*) AS n FROM c";
 
     const RUNAWAY: &str =
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) AS n FROM c";
@@ -502,5 +527,37 @@ mod tests {
         let a = db.open(None, ":memory:", Mode::ReadWrite).unwrap();
         db.close_all();
         assert!(matches!(db.exec(a, "SELECT 1"), Err(ShellError::UnknownHandle { .. })));
+    }
+
+    #[test]
+    fn timeout_does_not_start_while_waiting_for_the_lock() {
+        let (db, h) = mem();
+        let db = Arc::new(db);
+        let d2 = Arc::clone(&db);
+        let a = std::thread::spawn(move || {
+            let t = Instant::now();
+            let r = d2.all(h, SLOW, &[], None, None);
+            (r, t.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(100)); // A holds the lock now
+        let b = db.all(h, RUNAWAY, &[], Some(300), None);
+        let (ra, took) = a.join().unwrap();
+        assert!(took > Duration::from_millis(600), "A must outlast B's timeout: {took:?}");
+        assert!(ra.is_ok(), "A must not be interrupted by B's timer: {ra:?}");
+        assert!(matches!(b, Err(ShellError::QueryTimeout)), "{b:?}");
+    }
+
+    #[test]
+    fn close_immediately_after_query_start_never_hangs() {
+        for i in 0..50 {
+            let (db, h) = mem();
+            let db = Arc::new(db);
+            let d2 = Arc::clone(&db);
+            let t = Instant::now();
+            let q = std::thread::spawn(move || d2.all(h, RUNAWAY, &[], None, None));
+            db.close(h).unwrap(); // no sleep: may land while the query is still preparing
+            assert!(q.join().unwrap().is_err(), "iteration {i}");
+            assert!(t.elapsed() < Duration::from_secs(2), "iteration {i}: {:?}", t.elapsed());
+        }
     }
 }
