@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Measures one shell: scenario run (SpikeResult), optional contract run (Tauri), then an idle run whose
-// whole process tree's resident memory is sampled. Every run uses a FRESH copy of the pristine world.
+// whole process tree's memory is sampled (idleMemoryBytes: macOS phys_footprint, Windows private working set,
+// Linux PSS; idleRssBytes: resident set). The idle run is repeated 3 times; the median launch is reported. Every run uses a FRESH copy of the pristine world.
 // Usage: node spikes/measure/measure.mjs --shell tauri|electron --app <executable> --installer <file>
 //          --world <pristine dir> --out <file> [--contract]
 import { spawn, spawnSync } from 'node:child_process';
@@ -69,6 +70,48 @@ export function collectTree(procs, rootPid, shell, launchMs) {
   return [...picked.values()];
 }
 
+
+/**
+ * The per-process "real" memory figure, in bytes, keyed by pid:
+ *  - macOS: phys_footprint (what Activity Monitor's Memory column shows), via `footprint`.
+ *  - Windows: private working set (Task Manager's "Memory"), Win32_PerfFormattedData_PerfProc_Process
+ *    WorkingSetPrivate; shared DLL pages are not charged to every process.
+ *  - Linux: PSS from /proc/<pid>/smaps_rollup (shared pages divided among their users).
+ * RSS is unfit as the gate figure: it counts reclaimable allocator pages and charges shared code to every process.
+ */
+export function parseFootprint(text) {
+  const m = /phys_footprint:\s*(\d+) B/.exec(text);
+  return m ? Number(m[1]) : undefined;
+}
+export function parseSmapsRollup(text) {
+  const m = /^Pss:\s+(\d+) kB/m.exec(text);
+  return m ? Number(m[1]) * 1024 : undefined;
+}
+export function privateMemory(pids) {
+  const out = new Map();
+  if (process.platform === 'win32') {
+    const ps = spawnSync(
+      'powershell',
+      ['-NoProfile', '-Command', 'Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Select-Object IDProcess,WorkingSetPrivate | ConvertTo-Json -Compress'],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+    const rows = JSON.parse(ps.stdout);
+    for (const r of Array.isArray(rows) ? rows : [rows]) if (pids.includes(r.IDProcess)) out.set(r.IDProcess, Number(r.WorkingSetPrivate));
+    return out;
+  }
+  for (const pid of pids) {
+    let v;
+    if (process.platform === 'darwin') {
+      const r = spawnSync('footprint', ['-f', 'bytes', '--noCategories', '-p', String(pid)], { encoding: 'utf8' });
+      v = parseFootprint(r.stdout ?? '');
+    } else {
+      try { v = parseSmapsRollup(readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8')); } catch { v = undefined; }
+    }
+    if (v !== undefined) out.set(pid, v);
+  }
+  return out;
+}
+
 function killTree(child, pids) {
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F']);
@@ -107,13 +150,16 @@ function launch(app, mode, world, outFile) {
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 
 /** Runs a mode that exits by itself; returns { code, report }. */
-async function runToExit(app, mode, pristine, label) {
+async function runToExit(app, shell, mode, pristine, label) {
   const w = freshWorld(pristine);
   const outFile = join(w.root, `${mode}.json`);
   const run = launch(app, mode, w.dir, outFile);
+  run.shell = shell;
   try {
     const code = await Promise.race([run.exited, sleep(RUN_TIMEOUT_MS).then(() => 'timeout')]);
-    if (code === 'timeout') { killTree(run.child, []); throw new Error(`${label}: timed out`); }
+    if (code === 'timeout') {
+      killTree(run.child, collectTree(listProcesses(), run.child.pid, run.shell, run.launchMs).map((p) => p.pid));
+      throw new Error(`${label}: timed out`); }
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (code === 2 || (report && report.error)) throw new Error(`${label}: app reported error: ${report?.error ?? run.stderrTail()}`);
     if (code === 3) throw new Error(`${label}: app watchdog fired`);
@@ -141,14 +187,18 @@ async function sampleIdle(app, shell, pristine) {
       if (i > 0) await sleep(2000);
       const tree = collectTree(listProcesses(), run.child.pid, shell, run.launchMs);
       pids = tree.map((p) => p.pid);
-      samples.push({ total: tree.reduce((s, p) => s + p.bytes, 0), tree });
+      const priv = privateMemory(pids);
+      const procs = tree.map((p) => ({ pid: p.pid, name: p.name, memoryBytes: priv.get(p.pid) ?? 0, rssBytes: p.bytes }));
+      if (procs.some((p) => p.memoryBytes === 0)) throw new Error('idle: could not read private memory for every process');
+      samples.push({ total: procs.reduce((s, p) => s + p.memoryBytes, 0), rss: procs.reduce((s, p) => s + p.rssBytes, 0), tree: procs });
     }
     if (samples.some((s) => s.tree.length === 0)) throw new Error(`idle: app process tree not found (exitCode ${run.child.exitCode}, stderr: ${run.stderrTail()})`);
     samples.sort((a, b) => a.total - b.total);
     const median = samples[1];
     return {
       idleMemoryBytes: median.total,
-      memoryBreakdown: median.tree.map((p) => ({ pid: p.pid, name: p.name, bytes: p.bytes })),
+      idleRssBytes: median.rss,
+      memoryBreakdown: median.tree,
       samples: samples.map((s) => s.total),
     };
   } finally {
@@ -176,7 +226,7 @@ async function main() {
   const pristine = resolve(values.world);
 
   console.error(`[${shell}] scenario run`);
-  const scenario = await runToExit(values.app, 'scenario', pristine, 'scenario');
+  const scenario = await runToExit(values.app, shell, 'scenario', pristine, 'scenario');
   if (scenario.code !== 0 || !scenario.report) throw new Error(`scenario: exit code ${scenario.code}`);
   const result = { ...scenario.report, shell, os: OS };
   result.coldRebuildMs = round1(result.coldRebuildMs);
@@ -184,22 +234,25 @@ async function main() {
 
   if (values.contract) {
     console.error(`[${shell}] contract run`);
-    const c = await runToExit(values.app, 'contract', pristine, 'contract');
+    const c = await runToExit(values.app, shell, 'contract', pristine, 'contract');
     if (c.code !== 0 && c.code !== 1) throw new Error(`contract: exit code ${c.code}`);
     if (!c.report?.contract) throw new Error('contract: no report written');
     result.contract = c.report.contract;
   }
 
-  console.error(`[${shell}] idle run (30 s settle, 3 samples)`);
-  const idle = await sampleIdle(values.app, shell, pristine);
+  console.error(`[${shell}] idle runs (3 launches; each 30 s settle, 3 samples)`);
+  const idleRuns = [];
+  for (let i = 0; i < 3; i++) idleRuns.push(await sampleIdle(values.app, shell, pristine));
+  const idle = [...idleRuns].sort((a, b) => a.idleMemoryBytes - b.idleMemoryBytes)[1]; // median launch
 
   const measurement = {
     shell, os: OS,
     installerBytes: statSync(values.installer).size,
     idleMemoryBytes: idle.idleMemoryBytes,
+    idleRssBytes: idle.idleRssBytes,
     result,
     memoryBreakdown: idle.memoryBreakdown,
-    memorySamples: idle.samples,
+    idleRuns,
   };
   mkdirSync(dirname(resolve(values.out)), { recursive: true });
   writeFileSync(values.out, JSON.stringify(measurement, null, 2) + '\n');

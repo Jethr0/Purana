@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 /** @param {any} tauri @param {any} electron */
 export function evaluate(tauri, electron) {
+  if (!tauri?.result || !electron?.result) {
+    return { pass: false, checks: [{ name: 'result', value: 0, limit: 1, pass: false }] };
+  }
   const contract = tauri.result.contract;
   const checks = [
     { name: 'coldRebuildMs', value: tauri.result.coldRebuildMs, limit: 30000, pass: tauri.result.coldRebuildMs < 30000 },
@@ -25,9 +28,21 @@ export function evaluate(tauri, electron) {
       limit: 0.5 * electron.idleMemoryBytes,
       pass: tauri.idleMemoryBytes <= 0.5 * electron.idleMemoryBytes,
     },
-    // A missing contract report is a failure: value -1 marks "not run".
-    { name: 'contract.failed', value: contract ? contract.failed : -1, limit: 0, pass: contract?.failed === 0 },
+    // A missing contract report is a failure (value -1 = not run); so is a run that executed no checks.
+    {
+      name: 'contract.failed',
+      value: contract ? contract.failed : -1,
+      limit: 0,
+      pass: contract?.failed === 0 && contract.passed > 0,
+    },
     { name: 'imageLoaded', value: tauri.result.imageLoaded ? 1 : 0, limit: 1, pass: tauri.result.imageLoaded === true },
+    // The two sides must have been measured on the same OS with the same world size.
+    {
+      name: 'comparable',
+      value: tauri.os === electron.os && tauri.result.entries === electron.result.entries ? 1 : 0,
+      limit: 1,
+      pass: tauri.os === electron.os && tauri.result.entries === electron.result.entries,
+    },
   ];
   return { pass: checks.every((c) => c.pass), checks };
 }
