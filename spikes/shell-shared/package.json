@@ -1,0 +1,19 @@
+{
+  "name": "shell-shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "exports": {
+    "./result": "./src/result.ts",
+    "./scenario": "./src/scenario.ts",
+    "./page": "./src/page.tsx"
+  },
+  "dependencies": {
+    "@purana/core": "workspace:*",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0"
+  }
+}
