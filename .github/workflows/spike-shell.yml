@@ -40,6 +40,13 @@ jobs:
             Windows) powershell -NoProfile -Command "(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv" > spikes/measure/out/platform-versions.txt ;;
           esac
           cat spikes/measure/out/platform-versions.txt
+      - name: Spike unit tests and typechecks
+        run: |
+          pnpm --filter tauri-shell test
+          pnpm --filter electron-baseline test
+          (cd spikes/measure && pnpm exec vitest run)
+          pnpm --filter tauri-shell typecheck
+          pnpm --filter electron-baseline typecheck
       - name: cargo test
         working-directory: spikes/tauri-shell/src-tauri
         run: cargo test

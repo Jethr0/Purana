@@ -23,6 +23,7 @@ Findings from the Plan 1 task reviews and final review that were deliberately de
 - **MUST (spec owner decision):** zero-width or lookalike markers (e.g. `%%​purana:visible …`) only raise a typo warning. The reviewers recommend blocking export when a line otherwise matches the marker shape.
 - Obsidian's table form `[[A\|B]]` yields target `A\|B` with no label, so links in tables are unresolved. Treat `\|` as the label separator.
 - Read-only query connections: the "rejects writes" test never reaches the engine (the engine does refuse writes — confirmed by probe); `postMessage` failure leaves timer/listeners; worker startup counts against `timeoutMs`; an orphaned child keeps running if the parent is hard-killed mid-query; the IPC channel keeps the host alive without `close()`.
+- **MUST:** the Node adapter's read-only query connections (used by query blocks and MCP) accept `ATTACH DATABASE` (confirmed in a probe: a read-only handle read an outside database). Add an authorizer and `SQLITE_LIMIT_ATTACHED = 0` before query blocks or MCP ship.
 - FTS trigram needs ≥ 3 characters: search must use `LIKE` for 1–2 character CJK terms.
 
 ## Desktop shell plan (6)
@@ -38,3 +39,4 @@ Findings from the Plan 1 task reviews and final review that were deliberately de
 - Markdown: no committed tests for astral/CRLF offsets or Unicode tags; `\#esc` and `&#35;tag` count as tags; recursive tree walks could overflow on pathological nesting; a marker split across two lines gets no lint.
 - Bench: add and rename timings are printed but not asserted; `sync()` at 10k is not timed. ADR 0001's performance table predates the final fixes (latest: cold 4.7 s, body edit 69 ms, add 43 ms, rename 50 ms).
 - `generateWorld` links to overwritten twin titles add about 1% extra unresolved links.
+- Spike packages (`spikes/tauri-shell`, `spikes/electron-baseline`, `spikes/measure`) must not be merged into the main workspace as they stand: they bring prebuilt native Node modules via `@tauri-apps/cli` and `node-gyp` (through electron-builder), against AGENTS invariant 2.
