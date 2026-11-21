@@ -11,6 +11,15 @@ fn main() {
             "fs_remove",
             "fs_mkdirp",
             "fs_stat",
+            "db_open",
+            "db_begin",
+            "db_commit",
+            "db_rollback",
+            "db_exec",
+            "db_run",
+            "db_run_many",
+            "db_all",
+            "db_close",
         ]),
     ))
     .expect("failed to run tauri-build");

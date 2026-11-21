@@ -16,6 +16,8 @@ pub enum ShellError {
     Io { message: String },
     QueryTimeout,
     Sql { message: String },
+    /// A `db_*` command named a handle that was never opened or is already closed.
+    UnknownHandle { handle: u32 },
 }
 
 impl From<io::Error> for ShellError {

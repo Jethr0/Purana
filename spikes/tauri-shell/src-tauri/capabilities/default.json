@@ -10,6 +10,15 @@
     "allow-fs-rename",
     "allow-fs-remove",
     "allow-fs-mkdirp",
-    "allow-fs-stat"
+    "allow-fs-stat",
+    "allow-db-open",
+    "allow-db-begin",
+    "allow-db-commit",
+    "allow-db-rollback",
+    "allow-db-exec",
+    "allow-db-run",
+    "allow-db-run-many",
+    "allow-db-all",
+    "allow-db-close"
   ]
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Tauri shell spike: hosts Purana's TypeScript core in the system web view.
 
+pub mod db;
 pub mod fs_cmds;
 pub mod world;
 
@@ -25,6 +26,7 @@ impl AppState {
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
+        .manage(std::sync::Arc::new(db::Db::default()))
         .invoke_handler(tauri::generate_handler![
             fs_cmds::fs_list,
             fs_cmds::fs_read,
@@ -33,7 +35,22 @@ pub fn run() {
             fs_cmds::fs_remove,
             fs_cmds::fs_mkdirp,
             fs_cmds::fs_stat,
+            db::db_open,
+            db::db_begin,
+            db::db_commit,
+            db::db_rollback,
+            db::db_exec,
+            db::db_run,
+            db::db_run_many,
+            db::db_all,
+            db::db_close,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the Tauri shell spike");
+        .build(tauri::generate_context!())
+        .expect("error while building the Tauri shell spike")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                app.state::<std::sync::Arc<db::Db>>().close_all();
+            }
+        });
 }
