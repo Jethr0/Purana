@@ -22,8 +22,8 @@ import {
   insertFile,
   insertGenerator,
   insertProblems,
-  RowBuffer,
   insertTemplate,
+  RowBuffer,
 } from './writer.js';
 
 /** Thrown inside the incremental transaction when only a full rebuild can be correct. */

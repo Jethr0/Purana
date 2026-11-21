@@ -58,8 +58,14 @@ class ReadWriteConnection implements DbConnection {
       this.#db.exec('RELEASE run_many');
       return { changes };
     } catch (e) {
-      this.#db.exec('ROLLBACK TO run_many');
-      this.#db.exec('RELEASE run_many');
+      // If the savepoint is already gone (e.g. RAISE(ROLLBACK) ended the transaction), the cleanup throws;
+      // the caller must still see the original error.
+      try {
+        this.#db.exec('ROLLBACK TO run_many');
+        this.#db.exec('RELEASE run_many');
+      } catch {
+        // ignore: the original error below is the one that matters
+      }
       throw e;
     }
   }

@@ -495,4 +495,45 @@ describe('incremental sync equivalence', () => {
     await idx.sync();
     await expectMatchesRebuild(idx.connection(), fs);
   });
+
+  it('rolls back the whole sync when a batched runMany fails after part of it was written', async () => {
+    const inner = createNodeDatabase();
+    let armed = false;
+    let batchFailures = 0;
+    const db: Database = {
+      async open(path, mode) {
+        const real = await inner.open(path, mode);
+        return {
+          exec: (s) => real.exec(s),
+          all: (s, p, o) => real.all(s, p, o),
+          transaction: (fn) => real.transaction(fn),
+          close: () => real.close(),
+          run: (s, p) => real.run(s, p),
+          async runMany(s, rows) {
+            if (armed && /^\s*INSERT/i.test(s) && rows.length > 0) {
+              // Write the first row for real, then fail: the batch itself is atomic, so this
+              // simulates a failure after earlier batches succeeded; the outer transaction must undo them.
+              await real.runMany(s, rows.slice(0, 1));
+              batchFailures++;
+              throw new Error('batch-boom');
+            }
+            return real.runMany(s, rows);
+          },
+        };
+      },
+    };
+    const fs = memoryFileStore(sampleWorld());
+    const idx = await openIndex({ fs, db, platform: testPlatform(), indexPath: ':memory:' });
+    await idx.rebuild();
+    const before = await dumpIndex(idx.connection());
+    await fs.rename('People/Maren Vos.md', 'People/Maren.md');
+    await write(fs, 'Old/Saltmere.md', '---\nid: 01JC9XC0000000000000000DDD\n---\nold\n');
+    armed = true;
+    await expect(idx.sync()).rejects.toThrow('batch-boom');
+    expect(batchFailures).toBe(1);
+    expect(await dumpIndex(idx.connection())).toEqual(before);
+    armed = false;
+    await idx.sync();
+    await expectMatchesRebuild(idx.connection(), fs);
+  });
 });

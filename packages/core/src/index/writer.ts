@@ -31,7 +31,11 @@ export const catalogEntry = (e: EntryFacts): CatalogEntry => ({
   id: e.id, path: e.file.path, title: e.title, aliases: e.aliases,
 });
 
-/** Collects rows per INSERT statement so a write round can send each table in one `runMany`. */
+/**
+ * Collects rows per INSERT statement so a write round can send each table in one `runMany`.
+ * Note: flush() reorders inserts across tables (grouped by statement, in first-seen order), so any future
+ * foreign key, trigger or other cross-table ordering dependency must account for it.
+ */
 export class RowBuffer {
   #rows = new Map<string, unknown[][]>();
   add(sql: string, row: unknown[]): void {

@@ -165,6 +165,15 @@ await ro.close();
     await c.close();
   });
 
+  it('runMany rethrows the original error when its savepoint cleanup fails', async () => {
+    const c = await db.open(':memory:', 'readwrite');
+    await c.exec('CREATE TABLE v (a INTEGER)');
+    // RAISE(ROLLBACK) ends the whole transaction, so ROLLBACK TO run_many then fails with "no such savepoint".
+    await c.exec("CREATE TRIGGER v_boom BEFORE INSERT ON v BEGIN SELECT RAISE(ROLLBACK, 'original-boom'); END");
+    await expect(c.runMany('INSERT INTO v VALUES (?)', [[1], [2]])).rejects.toThrow('original-boom');
+    await c.close();
+  });
+
   it('runMany rejects on a readonly connection', async () => {
     const c = await db.open(tmpFile, 'readonly');
     await expect(c.runMany('INSERT INTO t VALUES (?)', [[1]])).rejects.toThrow();
