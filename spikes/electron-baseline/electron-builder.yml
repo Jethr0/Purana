@@ -1,0 +1,19 @@
+# Default builder settings on purpose: the honest baseline has no size tricks (no compression
+# overrides, no locale trimming, no asar changes).
+appId: org.purana.spike.electron
+productName: Purana Spike
+directories:
+  output: release
+files:
+  - main.mjs
+  - preload.cjs
+  - asset-resolver.mjs
+  - dist/**
+  - package.json
+mac:
+  target: dmg
+win:
+  target: nsis
+linux:
+  target: AppImage
+  category: Utility

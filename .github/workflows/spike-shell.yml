@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Spike - shell gates
+on:
+  workflow_dispatch:
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/tauri-shell/src-tauri
+      - name: Linux packages for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
+      - run: pnpm install --frozen-lockfile
+      - run: cargo install cargo-deny --locked
+      - name: Record platform versions
+        run: |
+          mkdir -p spikes/measure/out
+          case "$RUNNER_OS" in
+            macOS) sw_vers > spikes/measure/out/platform-versions.txt ;;
+            Linux) echo "webkit2gtk-4.1 $(pkg-config --modversion webkit2gtk-4.1)" > spikes/measure/out/platform-versions.txt ;;
+            Windows) powershell -NoProfile -Command "(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv" > spikes/measure/out/platform-versions.txt ;;
+          esac
+          cat spikes/measure/out/platform-versions.txt
+      - name: Spike unit tests and typechecks
+        run: |
+          pnpm --filter tauri-shell test
+          pnpm --filter electron-baseline test
+          (cd spikes/measure && pnpm exec vitest run)
+          pnpm --filter tauri-shell typecheck
+          pnpm --filter electron-baseline typecheck
+      - name: cargo test
+        working-directory: spikes/tauri-shell/src-tauri
+        run: cargo test
+      - name: cargo deny check licenses
+        working-directory: spikes/tauri-shell/src-tauri
+        run: cargo deny check licenses
+      - name: Build Tauri (release)
+        working-directory: spikes/tauri-shell
+        run: pnpm exec tauri build
+      - name: Build Electron baseline (release)
+        working-directory: spikes/electron-baseline
+        run: |
+          pnpm run fetch-electron
+          pnpm run dist
+      - name: Generate the 10k world
+        run: node spikes/measure/make-world.mjs --entries 10000 --out spikes/measure/out/pristine-world
+      - name: Locate artefacts
+        run: |
+          case "$RUNNER_OS" in
+            macOS)
+              echo "TAURI_APP=$PWD/spikes/tauri-shell/src-tauri/target/release/tauri-shell" >> "$GITHUB_ENV"
+              echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/dmg/*.dmg)" >> "$GITHUB_ENV"
+              echo "ELECTRON_APP=$PWD/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/MacOS/Purana Spike" >> "$GITHUB_ENV"
+              echo "ELECTRON_INSTALLER=$(ls "$PWD"/spikes/electron-baseline/release/*.dmg)" >> "$GITHUB_ENV"
+              echo "RUN_PREFIX=" >> "$GITHUB_ENV" ;;
+            Linux)
+              echo "TAURI_APP=$PWD/spikes/tauri-shell/src-tauri/target/release/tauri-shell" >> "$GITHUB_ENV"
+              echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/appimage/*.AppImage)" >> "$GITHUB_ENV"
+              echo "ELECTRON_APP=$(find "$PWD/spikes/electron-baseline/release/linux-unpacked" -maxdepth 1 -type f -perm -u+x -size +50M | head -n 1)" >> "$GITHUB_ENV"
+              echo "ELECTRON_INSTALLER=$(ls "$PWD"/spikes/electron-baseline/release/*.AppImage)" >> "$GITHUB_ENV" ;;
+            Windows)
+              echo "TAURI_APP=$PWD/spikes/tauri-shell/src-tauri/target/release/tauri-shell.exe" >> "$GITHUB_ENV"
+              echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/nsis/*.exe)" >> "$GITHUB_ENV"
+              echo "ELECTRON_APP=$PWD/spikes/electron-baseline/release/win-unpacked/Purana Spike.exe" >> "$GITHUB_ENV"
+              echo "ELECTRON_INSTALLER=$(ls "$PWD"/spikes/electron-baseline/release/*.exe | grep -v uninstaller | head -n 1)" >> "$GITHUB_ENV" ;;
+          esac
+      # Linux runs the measurement under xvfb-run (the apps need a display); other OSes run directly.
+      - name: Measure Tauri (scenario, contract, idle)
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then PREFIX="xvfb-run -a"; else PREFIX=""; fi
+          $PREFIX node spikes/measure/measure.mjs --shell tauri --app "$TAURI_APP" --installer "$TAURI_INSTALLER" \
+            --world spikes/measure/out/pristine-world --out spikes/measure/out/tauri.json --contract
+      - name: Measure Electron baseline (scenario, idle)
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then PREFIX="xvfb-run -a"; else PREFIX=""; fi
+          $PREFIX node spikes/measure/measure.mjs --shell electron --app "$ELECTRON_APP" --installer "$ELECTRON_INSTALLER" \
+            --world spikes/measure/out/pristine-world --out spikes/measure/out/electron.json
+      - name: Compare against the gates
+        run: |
+          node spikes/measure/compare.mjs --tauri spikes/measure/out/tauri.json --electron spikes/measure/out/electron.json \
+            --table spikes/measure/out/compare.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spike-shell-${{ matrix.os }}
+          path: |
+            spikes/measure/out/*.json
+            spikes/measure/out/compare.md
+            spikes/measure/out/platform-versions.txt

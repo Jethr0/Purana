@@ -1,0 +1,30 @@
+{
+  "name": "electron-baseline",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "description": "Purana shell spike: Electron baseline",
+  "author": "Purana contributors",
+  "main": "main.mjs",
+  "scripts": {
+    "build": "vite build --config vite.renderer.config.ts && vite build --config vite.core-host.config.ts",
+    "fetch-electron": "node fetch-electron.mjs",
+    "start": "pnpm run fetch-electron && pnpm run build && electron .",
+    "dist": "pnpm run build && electron-builder",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "@purana/adapter-node": "workspace:*",
+    "@purana/core": "workspace:*",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.2.3",
+    "electron-builder": "26.18.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "shell-shared": "workspace:*",
+    "vite": "8.3.6"
+  }
+}

@@ -1,0 +1,153 @@
+{
+  "shell": "tauri",
+  "os": "macos",
+  "installerBytes": 4141928,
+  "idleMemoryBytes": 231886112,
+  "idleRssBytes": 654540800,
+  "result": {
+    "shell": "tauri",
+    "os": "macos",
+    "entries": 10000,
+    "coldRebuildMs": 9812,
+    "editMs": 70,
+    "imageLoaded": true,
+    "contract": {
+      "passed": 14,
+      "failed": 0,
+      "failures": []
+    }
+  },
+  "memoryBreakdown": [
+    {
+      "pid": 12344,
+      "name": "<home>/Documents/Purana/spikes/tauri-shell/src-tauri/target/release/tauri-shell",
+      "memoryBytes": 56886400,
+      "rssBytes": 226508800
+    },
+    {
+      "pid": 12345,
+      "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+      "memoryBytes": 11141840,
+      "rssBytes": 30343168
+    },
+    {
+      "pid": 12346,
+      "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+      "memoryBytes": 5571064,
+      "rssBytes": 15777792
+    },
+    {
+      "pid": 12347,
+      "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+      "memoryBytes": 158286808,
+      "rssBytes": 381911040
+    }
+  ],
+  "idleRuns": [
+    {
+      "idleMemoryBytes": 251039056,
+      "idleRssBytes": 632913920,
+      "memoryBreakdown": [
+        {
+          "pid": 11954,
+          "name": "<home>/Documents/Purana/spikes/tauri-shell/src-tauri/target/release/tauri-shell",
+          "memoryBytes": 56853704,
+          "rssBytes": 224854016
+        },
+        {
+          "pid": 11955,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+          "memoryBytes": 11895504,
+          "rssBytes": 30900224
+        },
+        {
+          "pid": 11956,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+          "memoryBytes": 5751312,
+          "rssBytes": 16105472
+        },
+        {
+          "pid": 11957,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+          "memoryBytes": 176538536,
+          "rssBytes": 361054208
+        }
+      ],
+      "samples": [
+        251039056,
+        251039056,
+        251055440
+      ]
+    },
+    {
+      "idleMemoryBytes": 163908992,
+      "idleRssBytes": 648986624,
+      "memoryBreakdown": [
+        {
+          "pid": 12147,
+          "name": "<home>/Documents/Purana/spikes/tauri-shell/src-tauri/target/release/tauri-shell",
+          "memoryBytes": 54953160,
+          "rssBytes": 224968704
+        },
+        {
+          "pid": 12148,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+          "memoryBytes": 11961064,
+          "rssBytes": 31031296
+        },
+        {
+          "pid": 12149,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+          "memoryBytes": 5521912,
+          "rssBytes": 15826944
+        },
+        {
+          "pid": 12150,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+          "memoryBytes": 91472856,
+          "rssBytes": 377159680
+        }
+      ],
+      "samples": [
+        163908992,
+        163908992,
+        163908992
+      ]
+    },
+    {
+      "idleMemoryBytes": 231886112,
+      "idleRssBytes": 654540800,
+      "memoryBreakdown": [
+        {
+          "pid": 12344,
+          "name": "<home>/Documents/Purana/spikes/tauri-shell/src-tauri/target/release/tauri-shell",
+          "memoryBytes": 56886400,
+          "rssBytes": 226508800
+        },
+        {
+          "pid": 12345,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+          "memoryBytes": 11141840,
+          "rssBytes": 30343168
+        },
+        {
+          "pid": 12346,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+          "memoryBytes": 5571064,
+          "rssBytes": 15777792
+        },
+        {
+          "pid": 12347,
+          "name": "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+          "memoryBytes": 158286808,
+          "rssBytes": 381911040
+        }
+      ],
+      "samples": [
+        231886112,
+        231886112,
+        231886112
+      ]
+    }
+  ]
+}

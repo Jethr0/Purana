@@ -96,7 +96,7 @@ interface FileStore {
   rename(from: string, to: string): Promise<void>;
   remove(path: string): Promise<void>;
   mkdirp(path: string): Promise<void>;
-  stat(path: string): Promise<FileInfo | null>;
+  stat(path: string): Promise<FileInfo | null>; // stat and read are case-exact, also on case-insensitive file systems
 }
 
 interface Watcher {
@@ -252,7 +252,7 @@ All other keys are template fields (if the template defines them) or unknown key
 - `id` is a ULID (26 characters, Crockford base32, uppercase), generated monotonically by core.
 - Every machine reference uses the id: entry-link fields, relations, `generators`, generator favourites, export manifests, and (later) pins, events and proposals. Wikilinks are for prose.
 - **Files with no `id`** (e.g. created in Obsidian) are indexed with a temporary in-memory id. They can be read, searched and linked to by wikilink, but cannot be the target of an entry-link field, and their visibility is forced to `dm` until they have a real id. On world open, if such files exist, the app follows `ids.auto_assign`: `ask` shows "N files have no id. Add ids?" and, on yes, adds them in one journalled transaction; `always` does that without asking; `never` leaves them and shows a problem per file.
-- **Duplicate ids** (two files with the same `id`) are a problem. The file already known to the index at that id stays canonical; on a fresh index build, the file whose path sorts first (by code point) does. The other is quarantined: it is shown in the Problems panel, is not indexed as an entry, and is never exported. Resolution choices: compare, keep one (the other goes to `.purana/trash/`), or keep both (the quarantined one gets a new id).
+- **Duplicate ids** (two files with the same `id`) are a problem. The file already known to the index at that id stays canonical, including across full index rebuilds (a rebuild reads the current canonical paths from a valid index first); on a fresh index build, a file whose name matches a sync-conflict pattern (§7.4) never wins over one that doesn't, and otherwise the path that sorts first (by code point) does. The other is quarantined: it is shown in the Problems panel, is not indexed as an entry, and is never exported. Resolution choices: compare, keep one (the other goes to `.purana/trash/`), or keep both (the quarantined one gets a new id).
 - **Rename detection:** when the watcher reports an `unlink` and an `add` and the added file's `id` matches the removed one, the index records a rename, not a delete + create. Id-based references keep working. Wikilinks by old title become unresolved; the app offers to rewrite them (§7.6).
 
 ### 4.3 Links
@@ -390,7 +390,7 @@ CREATE TABLE files (
 CREATE TABLE entries (
   id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
   template TEXT, template_version INTEGER,
-  visibility TEXT NOT NULL,                       -- normalised JSON (§9.1); 'dm' when absent/invalid
+  visibility TEXT NOT NULL,                       -- audience as a sorted JSON array of principals (§9.1); '[]' = DM only (also when absent/invalid)
   fields TEXT NOT NULL,                           -- JSON object of template field values (raw, as written)
   source TEXT, body_sha256 TEXT NOT NULL,
   has_id INTEGER NOT NULL,                        -- 0 = temporary in-memory id (§4.2)
@@ -408,6 +408,7 @@ CREATE TABLE links (
   src_id TEXT NOT NULL, block_ord INTEGER,        -- which visibility region the link sits in
   kind TEXT NOT NULL,                             -- wikilink | embed | mdlink
   raw TEXT NOT NULL, target_id TEXT,              -- null when unresolved or ambiguous
+  target_key TEXT NOT NULL,                       -- normalised lookup key, used to re-resolve only affected links
   status TEXT NOT NULL,                           -- resolved | unresolved | ambiguous
   start_offset INTEGER NOT NULL
 );
@@ -428,10 +429,13 @@ CREATE VIRTUAL TABLE fts_words   USING fts5(entry_id UNINDEXED, part UNINDEXED, 
                                             tokenize = 'unicode61 remove_diacritics 2');
 CREATE VIRTUAL TABLE fts_trigram USING fts5(entry_id UNINDEXED, part UNINDEXED, block_ord UNINDEXED, title, aliases, body, fields,
                                             tokenize = 'trigram');
--- plus indexes on links(target_id), links(src_id), relations(dst_id), tags(tag), aliases(alias), entries(template)
+-- plus indexes on links(target_id), links(src_id), links(target_key), relations(dst_id), relations(src_id), tags(tag), tags(entry_id),
+--   aliases(alias), aliases(entry_id), entries(template), problems(path)
 ```
 
 - Full-text rows are stored **per visibility unit**, so a projected index (§10) can drop hidden parts without re-tokenising. `part` is `head` (one row per entry: `title` + `aliases`), `body` (one row per body visibility region, `block_ord` = region, text in `body`) or `field:<key>` (one row per non-empty template field, text in `fields`).
+- Obsidian comments (`%% … %%`, inline or multi-line) are DM notes: their content is never indexed as body text, tags or links (it is blanked before parsing, keeping offsets).
+- Body text and inline tags are extracted **per visibility region**, by parsing each region's text on its own, so markdown that would join lines across a marker (a paragraph with no blank line around the marker) can never carry hidden text into a wider region. Inline tags count as entry tags (the `tags` table) only when they sit in a region whose audience equals the entry's; tags in narrower regions are not indexed as entry tags.
 - `fts_trigram` serves queries containing CJK characters and substring searches; `fts_words` serves everything else.
 - **Public query surface:** query blocks, MCP and (later) plugins may read the views `q_entries`, `q_links`, `q_tags`, `q_aliases`, `q_relations` (= `relations_all`) and the FTS tables. These view names and columns are a documented, versioned interface. Internal tables may change between versions.
 
@@ -608,7 +612,7 @@ VALUE := "dm" | "everyone" | id ( WS? "," WS? id )*      ; id := [a-z0-9-]+
 Rules:
 
 - Blocks nest. Each block's audience is intersected with its parent's.
-- Markers inside fenced code blocks are code, not markers.
+- Markers apply on every line, **including inside fenced code blocks**. Purana does not try to decide what is code, because any disagreement with the renderer (unusual fences, fences ended by their list item, unusual line endings) would let a real marker be ignored and hidden text leak. The cost: marker syntax cannot be shown literally in an entry; written out, it either hides that part or (if unbalanced) stops exports until fixed. Line endings `\r\n`, `\n` and a lone `\r` all end a line.
 - **Malformed** = any line containing `%%` followed (after optional whitespace and `/`) by `purana:` that does not match the grammar; an unmatched close; or an open with no close before end of file. On a malformed marker: everything from that marker to the end of the file is `dm`, a problem is raised, and **every export stops with an error** until it is fixed (§10.5).
 - A visibility value with unknown ids makes that block `dm` and also stops exports.
 - Lint (warning only, does not stop export): `%%` comments that contain the word "visible" but no `purana:` prefix (likely typos).

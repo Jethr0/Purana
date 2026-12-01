@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "paths": {
+      "@purana/core": ["../../packages/core/src/index.ts"],
+      "@purana/core/testing": ["../../packages/core/src/testing/index.ts"],
+      "@purana/adapter-node": ["../../packages/adapter-node/src/index.ts"]
+    },
+    "types": ["node"]
+  },
+  "include": ["web/src", "web/test", "web/vite.config.ts"]
+}
