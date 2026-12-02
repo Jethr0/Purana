@@ -42,7 +42,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   }
   const worldAbs = resolve(io.cwd, world);
   try {
-    return command === 'check' ? await runCheck(worldAbs, { json: json === true }, io) : await runIndex(worldAbs, { rebuild: rebuild === true }, io);
+    return command === 'check' ? await runCheck(worldAbs, { json }, io) : await runIndex(worldAbs, { rebuild }, io);
   } catch (e) {
     if (e instanceof NotAWorldError) {
       io.stderr(`Not a Purana world: ${worldAbs} (no purana.yaml)`);

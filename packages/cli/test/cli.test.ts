@@ -41,22 +41,21 @@ describe('purana check', () => {
     for (const line of out.slice(0, -1)) expect(line).toMatch(/^(error|warning|info) [a-z-]+\.[a-z-]+ \S+/);
   });
 
-  it('computes a line from startOffset (CRLF and BOM aware)', async () => {
-    write({
-      ...sampleWorld(),
-      'Odd.md': '\uFEFF---\r\nid: 01JC9XA0000000000000000S7Z\r\nvisibility: everyone\r\n---\r\nline one\r\n%% purana:visible party %%\r\nnever closed\r\n',
-    });
+  it.each([
+    [
+      'Odd.md',
+      '\uFEFF---\r\nid: 01JC9XA0000000000000000S7Z\r\nvisibility: everyone\r\n---\r\nline one\r\n%% purana:visible party %%\r\nnever closed\r\n',
+      /^\w+ visibility\.unclosed-marker Odd\.md:6 /m,
+    ],
+    [
+      'Cr.md',
+      '---\rid: 01JC9XA0000000000000000S7Y\rvisibility: everyone\r---\rone\r%% purana:visible party %%\rnever closed\r',
+      /^\w+ visibility\.unclosed-marker Cr\.md:6 /m,
+    ],
+  ])('computes a line from startOffset in %s (CRLF, BOM and lone-CR aware)', async (file, text, expected) => {
+    write({ ...sampleWorld(), [file]: text });
     const { out } = await run(['check', '--world', dir]);
-    expect(out.join('\n')).toMatch(/^\w+ visibility\.unclosed-marker Odd\.md:6 /m);
-  });
-
-  it('computes a line from startOffset with lone CR line breaks', async () => {
-    write({
-      ...sampleWorld(),
-      'Cr.md': '---\rid: 01JC9XA0000000000000000S7Y\rvisibility: everyone\r---\rone\r%% purana:visible party %%\rnever closed\r',
-    });
-    const { out } = await run(['check', '--world', dir]);
-    expect(out.join('\n')).toMatch(/^\w+ visibility\.unclosed-marker Cr\.md:6 /m);
+    expect(out.join('\n')).toMatch(expected);
   });
 
   it('resolves --world against cwd', async () => {
