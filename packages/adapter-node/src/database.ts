@@ -9,7 +9,6 @@ export class QueryTimeoutError extends Error {
   readonly timeoutMs: number;
   constructor(timeoutMs: number) {
     super(`Query exceeded ${timeoutMs}ms and was terminated`);
-    Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'QueryTimeoutError';
     this.timeoutMs = timeoutMs;
   }
@@ -22,17 +21,6 @@ type AllOpts = { timeoutMs?: number; maxRows?: number };
 const WORKER_PATH = fileURLToPath(
   new URL(`./query-worker${import.meta.url.endsWith('.ts') ? '.ts' : '.js'}`, import.meta.url),
 );
-
-function limitRows<T>(stmt: ReturnType<DatabaseSync['prepare']>, params: unknown[], maxRows?: number): T[] {
-  const rows: T[] = [];
-  const limit = maxRows ?? Infinity;
-  if (limit <= 0) return rows;
-  for (const row of stmt.iterate(...(params as SQLInputValue[]))) {
-    rows.push({ ...row } as T);
-    if (rows.length >= limit) break;
-  }
-  return rows;
-}
 
 class ReadWriteConnection implements DbConnection {
   #db: DatabaseSync;
@@ -70,7 +58,14 @@ class ReadWriteConnection implements DbConnection {
     }
   }
   async all<T>(sql: string, params: unknown[] = [], opts: AllOpts = {}): Promise<T[]> {
-    return limitRows<T>(this.#db.prepare(sql), params, opts.maxRows);
+    const rows: T[] = [];
+    const limit = opts.maxRows ?? Infinity;
+    if (limit <= 0) return rows;
+    for (const row of this.#db.prepare(sql).iterate(...(params as SQLInputValue[]))) {
+      rows.push({ ...row } as T);
+      if (rows.length >= limit) break;
+    }
+    return rows;
   }
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     this.#db.exec('BEGIN');
@@ -134,17 +129,19 @@ class ReadOnlyConnection implements DbConnection {
       child.once('exit', () => fail(new Error('Query process exited before opening the database')));
     });
     // A child that dies at any time (idle included) is forgotten so the next call respawns.
-    const forget = () => {
-      if (this.#child === child) {
-        this.#child = null;
-        this.#ready = null;
-      }
-    };
-    child.once('exit', forget);
+    child.once('exit', () => this.#forget(child));
     child.on('error', () => {});
     this.#child = child;
-    ready.catch(forget);
+    ready.catch(() => this.#forget(child));
     return ready;
+  }
+
+  /** Drops `child` if it is still the live query process, so the next call respawns. */
+  #forget(child: ChildProcess): void {
+    if (this.#child === child) {
+      this.#child = null;
+      this.#ready = null;
+    }
   }
 
   /** Test hook: pid of the live query process. */
@@ -199,10 +196,7 @@ class ReadOnlyConnection implements DbConnection {
         const timeoutMs = opts.timeoutMs;
         timer = setTimeout(() => {
           cleanup();
-          if (this.#child === child) {
-            this.#child = null;
-            this.#ready = null; // next call respawns
-          }
+          this.#forget(child);
           child.kill('SIGKILL');
           reject(new QueryTimeoutError(timeoutMs));
         }, timeoutMs);
