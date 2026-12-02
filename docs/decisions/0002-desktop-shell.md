@@ -1,6 +1,17 @@
 # 0002 — Desktop shell: Tauri 2 spike results
 
-Status: **Not accepted — maintainer decision needed** (2026-11-20)
+Status: **Accepted by maintainer decision: Tauri** (2026-12-01). The spike's own gate outcome below stays "not accepted"; the maintainer chose Tauri anyway.
+
+## Decision (2026-12-01)
+
+The maintainer chose **"Accept the Tauri result"** from the choices below, overriding the failed macOS idle-memory gate (231.9 MB against a 64.5 MB limit; Electron 128.9 MB). The gate results and evidence in this record are unchanged.
+
+What follows from it:
+
+- **Purana's desktop shell is Tauri 2.** Electron is no longer planned. The Electron baseline spike is removed after this decision; its measurements stay in `0002-desktop-shell-data/`.
+- **Every item under "If a migration is ever planned: MUSTs" is now required** before a Tauri build ships.
+- **The M1 core design spec and ADR 0001 (SQLite engine) assume Electron.** That covers the architecture diagram, the mandatory Electron security settings, `node:sqlite` in Electron's utility process, and Playwright against Electron. A Tauri desktop-shell spec replaces those parts. It must be approved before any Tauri app code is written, and it states the Tauri equivalent of the renderer-isolation rule: the web view gets no file-system or shell capabilities, all file, SQLite and watcher access goes through typed Rust commands, the content security policy is strict, and `withGlobalTauri` is off.
+- **Windows and Linux measurements** (see "Next measurements") are still worth running. They inform the memory follow-up but don't reopen the decision.
 
 ## Outcome
 
