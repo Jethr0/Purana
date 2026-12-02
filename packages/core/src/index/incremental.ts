@@ -30,7 +30,6 @@ import {
 export class NeedsRebuild extends Error {
   constructor(reason: string) {
     super(reason);
-    Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'NeedsRebuild';
   }
 }
@@ -400,9 +399,7 @@ export async function applyIncremental(
     else if (b.sha !== null && a.sha === null) removed.push(path);
     else if (b.sha !== null && a.sha !== b.sha) changed.push(path);
   }
-  added.sort(byCodePoint);
-  removed.sort(byCodePoint);
-  changed.sort(byCodePoint);
+  for (const list of [added, removed, changed]) list.sort(byCodePoint);
   const renamed: IncrementalResult['renamed'] = [];
   for (const from of [...removed]) {
     const id = before.get(from)!.id;

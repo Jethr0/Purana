@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createNodeDatabase } from '../../adapter-node/src/index.js';
 import { memoryFileStore, sampleWorld, testPlatform } from '../src/testing/index.js';
 import { NotAWorldError, openIndex, SCHEMA_VERSION, type Database } from '../src/index.js';
+import { failingInserts } from './db-seams.js';
 
 const open = async (files: Record<string, string | Uint8Array> = sampleWorld()) => {
   const idx = await openIndex({
@@ -202,40 +203,17 @@ describe('index robustness', () => {
   });
 
   it('keeps the previous index when a rebuild fails midway', async () => {
-    const inner = createNodeDatabase();
-    let failAt = Infinity;
-    let inserts = 0;
-    // Seam: a Database wrapper whose connection's run() throws on the Nth INSERT.
-    const db: Database = {
-      async open(path, mode) {
-        const real = await inner.open(path, mode);
-        return {
-          exec: (s) => real.exec(s),
-          all: (s, p, o) => real.all(s, p, o),
-          transaction: (fn) => real.transaction(fn),
-          close: () => real.close(),
-          run(s, p) {
-            if (/^\s*INSERT/i.test(s) && ++inserts >= failAt) return Promise.reject(new Error('boom'));
-            return real.run(s, p);
-          },
-          runMany(s, rows) {
-            inserts += rows.length; // each row counts as one INSERT
-            if (/^\s*INSERT/i.test(s) && inserts >= failAt) return Promise.reject(new Error('boom'));
-            return real.runMany(s, rows);
-          },
-        };
-      },
-    };
+    const { db, state } = failingInserts(createNodeDatabase());
     const idx = await openIndex({ fs: memoryFileStore(sampleWorld()), db, platform: testPlatform(), indexPath: ':memory:' });
     await idx.rebuild();
     const c = idx.connection();
     const hits = () => c.all(`SELECT entry_id FROM fts_words WHERE fts_words MATCH 'harbourmaster'`);
     expect(await hits()).toHaveLength(1);
 
-    inserts = 0;
-    failAt = 40; // partway through the second write
+    state.inserts = 0;
+    state.failAt = 40; // partway through the second write
     await expect(idx.rebuild()).rejects.toThrow('boom');
-    expect(inserts).toBeGreaterThanOrEqual(40);
+    expect(state.inserts).toBeGreaterThanOrEqual(40);
     expect(await c.all(`SELECT COUNT(*) AS n FROM entries`)).toEqual([{ n: 3 }]);
     expect(await hits()).toHaveLength(1);
     expect(await c.all(`SELECT value FROM meta WHERE key='schema_version'`)).toEqual([{ value: SCHEMA_VERSION }]);

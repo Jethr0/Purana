@@ -7,6 +7,7 @@ import { audienceToJson } from '../visibility/audience.js';
 import type { PathKind } from '../world/classify.js';
 import type { EntryFacts, FileMeta } from '../world/entry-facts.js';
 import type { WorldScan } from '../world/load.js';
+import { SCHEMA_VERSION } from './schema.js';
 
 const TABLES = [
   'meta', 'files', 'entries', 'aliases', 'tags', 'blocks', 'links', 'relations',
@@ -144,7 +145,7 @@ export async function insertEntry(
 }
 
 /** Runs `sql` over `values` in chunks; the marker `(?*)` in `sql` becomes each chunk's placeholder list. */
-export async function inChunks(c: DbConnection, sql: string, values: readonly string[]): Promise<void> {
+async function inChunks(c: DbConnection, sql: string, values: readonly string[]): Promise<void> {
   const CHUNK = 500; // well under SQLite's bound-parameter limit
   for (let i = 0; i < values.length; i += CHUNK) {
     const part = values.slice(i, i + CHUNK);
@@ -164,11 +165,7 @@ export async function deleteRowsFor(c: DbConnection, paths: readonly string[], e
   for (const t of ['links', 'relations']) await inChunks(c, `DELETE FROM ${t} WHERE src_id IN (?*)`, entryIds);
 }
 
-export async function writeScan(
-  c: DbConnection,
-  scan: WorldScan,
-  meta: { schemaVersion: string; builtAt: string },
-): Promise<Problem[]> {
+export async function writeScan(c: DbConnection, scan: WorldScan, builtAt: string): Promise<Problem[]> {
   const problems: Problem[] = [...scan.problems];
   await c.transaction(async () => {
     for (const t of TABLES) await c.run(`DELETE FROM ${t}`);
@@ -192,8 +189,8 @@ export async function writeScan(
     insertProblems(buf, problems);
     await buf.flush(c);
 
-    await c.run(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`, [meta.schemaVersion]);
-    await c.run(`INSERT INTO meta (key, value) VALUES ('built_at', ?)`, [meta.builtAt]);
+    await c.run(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`, [SCHEMA_VERSION]);
+    await c.run(`INSERT INTO meta (key, value) VALUES ('built_at', ?)`, [builtAt]);
     await c.run(`INSERT INTO meta (key, value) VALUES ('world_format', ?)`, [String(scan.settings.format)]);
   });
   return problems;

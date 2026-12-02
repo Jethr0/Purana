@@ -70,10 +70,7 @@ export function buildLinkCatalog(entries: Iterable<CatalogEntry>, assets: Iterab
 
 function decide(ids: readonly string[] | undefined): Resolution | null {
   if (!ids || ids.length === 0) return null;
-  const [first] = ids;
-  return ids.length === 1 && first !== undefined
-    ? { status: 'resolved', id: first }
-    : { status: 'ambiguous', candidates: [...ids] };
+  return ids.length === 1 ? { status: 'resolved', id: ids[0]! } : { status: 'ambiguous', candidates: [...ids] };
 }
 
 /** Full-path match first, then Obsidian-style partial path (suffix) match. */
@@ -95,8 +92,7 @@ function resolveAsset(target: string, cat: LinkCatalog): Resolution {
   const hits: string[] = [];
   for (const [k, original] of cat.assets) if (k.slice(k.lastIndexOf('/') + 1) === name) hits.push(original);
   hits.sort();
-  const [only] = hits;
-  if (hits.length === 1 && only !== undefined) return { status: 'resolved-asset', path: only };
+  if (hits.length === 1) return { status: 'resolved-asset', path: hits[0]! };
   return hits.length > 1 ? { status: 'ambiguous', candidates: hits } : { status: 'unresolved' };
 }
 

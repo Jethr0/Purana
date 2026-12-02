@@ -87,7 +87,6 @@ export function parseSettings(text: string): { settings: WorldSettings; problems
     else if (a !== undefined) add('settings.invalid', 'warning', '"ids.auto_assign" must be ask, always or never');
   }
 
-  // Viewers
   const viewers = isObj(root.viewers) ? root.viewers : {};
   const seen = new Set<string>();
   const checkId = (id: unknown, what: string): id is string => {
@@ -108,15 +107,15 @@ export function parseSettings(text: string): { settings: WorldSettings; problems
   const playerIds = new Set<string>();
   for (const p of Array.isArray(viewers.players) ? (viewers.players as unknown[]) : []) {
     if (!isObj(p) || !checkId(p.id, 'Player')) continue;
-    seen.add(p.id as string);
-    playerIds.add(p.id as string);
-    settings.players.push({ id: p.id as string, name: str(p.name) ?? (p.id as string) });
+    seen.add(p.id);
+    playerIds.add(p.id);
+    settings.players.push({ id: p.id, name: str(p.name) ?? p.id });
   }
   const rawGroups = (Array.isArray(viewers.groups) ? (viewers.groups as unknown[]) : []).filter(isObj);
   const groupIds = new Set(rawGroups.map((g) => g.id).filter((i): i is string => typeof i === 'string'));
   for (const g of rawGroups) {
-    if (!checkId(g.id, 'Group')) continue;
-    const id = g.id as string;
+    const id = g.id;
+    if (!checkId(id, 'Group')) continue;
     seen.add(id);
     let ok = true;
     for (const m of strList(g.members)) {
@@ -131,7 +130,6 @@ export function parseSettings(text: string): { settings: WorldSettings; problems
     if (ok) settings.groups.push({ id, name: str(g.name) ?? id, members: strList(g.members) });
   }
 
-  // Export
   if (isObj(root.export)) {
     const ex = root.export;
     settings.export.siteTitle = str(ex.site_title);

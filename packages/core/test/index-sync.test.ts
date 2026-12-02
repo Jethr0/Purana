@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createNodeDatabase, createNodeFileStore } from '../../adapter-node/src/index.js';
 import { memoryFileStore, sampleWorld, testPlatform } from '../src/testing/index.js';
-import { FileNotFoundError, openIndex, type Database, type DbConnection, type FileStore } from '../src/index.js';
+import { FileNotFoundError, openIndex, type DbConnection, type FileStore } from '../src/index.js';
+import { failingInserts, wrapDb } from './db-seams.js';
 
 const enc = new TextEncoder();
 const MAREN = '01JC9X4ZQ6M5B8T2R7W3N0KDYA';
@@ -458,70 +459,37 @@ describe('incremental sync equivalence', () => {
   });
 
   it('writes one call in one transaction', async () => {
-    const inner = createNodeDatabase();
-    let failAt = Infinity;
-    let inserts = 0;
-    const db: Database = {
-      async open(path, mode) {
-        const real = await inner.open(path, mode);
-        return {
-          exec: (s) => real.exec(s),
-          all: (s, p, o) => real.all(s, p, o),
-          transaction: (fn) => real.transaction(fn),
-          close: () => real.close(),
-          run(s, p) {
-            if (/^\s*INSERT/i.test(s) && ++inserts >= failAt) return Promise.reject(new Error('boom'));
-            return real.run(s, p);
-          },
-          runMany(s, rows) {
-            inserts += rows.length; // each row counts as one INSERT
-            if (/^\s*INSERT/i.test(s) && inserts >= failAt) return Promise.reject(new Error('boom'));
-            return real.runMany(s, rows);
-          },
-        };
-      },
-    };
+    const { db, state } = failingInserts(createNodeDatabase());
     const fs = memoryFileStore(sampleWorld());
     const idx = await openIndex({ fs, db, platform: testPlatform(), indexPath: ':memory:' });
     await idx.rebuild();
     const before = await dumpIndex(idx.connection());
     await fs.rename('People/Maren Vos.md', 'People/Maren.md');
     await write(fs, 'Old/Saltmere.md', '---\nid: 01JC9XC0000000000000000DDD\n---\nold\n');
-    inserts = 0;
-    failAt = 5;
+    state.inserts = 0;
+    state.failAt = 5;
     await expect(idx.sync()).rejects.toThrow('boom');
     expect(await dumpIndex(idx.connection())).toEqual(before);
-    failAt = Infinity;
+    state.failAt = Infinity;
     await idx.sync();
     await expectMatchesRebuild(idx.connection(), fs);
   });
 
   it('rolls back the whole sync when a batched runMany fails after part of it was written', async () => {
-    const inner = createNodeDatabase();
     let armed = false;
     let batchFailures = 0;
-    const db: Database = {
-      async open(path, mode) {
-        const real = await inner.open(path, mode);
-        return {
-          exec: (s) => real.exec(s),
-          all: (s, p, o) => real.all(s, p, o),
-          transaction: (fn) => real.transaction(fn),
-          close: () => real.close(),
-          run: (s, p) => real.run(s, p),
-          async runMany(s, rows) {
-            if (armed && /^\s*INSERT/i.test(s) && rows.length > 0) {
-              // Write the first row for real, then fail: the batch itself is atomic, so this
-              // simulates a failure after earlier batches succeeded; the outer transaction must undo them.
-              await real.runMany(s, rows.slice(0, 1));
-              batchFailures++;
-              throw new Error('batch-boom');
-            }
-            return real.runMany(s, rows);
-          },
-        };
+    const db = wrapDb(createNodeDatabase(), (real) => ({
+      async runMany(s, rows) {
+        if (armed && /^\s*INSERT/i.test(s) && rows.length > 0) {
+          // Write the first row for real, then fail: the batch itself is atomic, so this
+          // simulates a failure after earlier batches succeeded; the outer transaction must undo them.
+          await real.runMany(s, rows.slice(0, 1));
+          batchFailures++;
+          throw new Error('batch-boom');
+        }
+        return real.runMany(s, rows);
       },
-    };
+    }));
     const fs = memoryFileStore(sampleWorld());
     const idx = await openIndex({ fs, db, platform: testPlatform(), indexPath: ':memory:' });
     await idx.rebuild();

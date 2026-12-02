@@ -8,7 +8,6 @@ export class FileNotFoundError extends Error {
   readonly path: string;
   constructor(path: string) {
     super(`File not found: ${path}`);
-    Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'FileNotFoundError';
     this.path = path;
   }

@@ -137,7 +137,6 @@ export async function extractEntryFacts(
   const fm = split.data ?? {};
   const body = split.body;
 
-  // Identity
   const rawId = fm.id;
   let id: string;
   let hasId = false;
@@ -156,14 +155,10 @@ export async function extractEntryFacts(
   const isGenerator = gen !== undefined && gen !== null && gen !== '' && gen !== false;
   const generatorKey = typeof fm['fcg-key'] === 'string' ? fm['fcg-key'] : null;
 
-  // Visibility
-  let audience: Audience;
   const vis = normaliseVisibility(fm.visibility, ctx.registry);
   if (vis.problem) add({ code: vis.problem.code, severity: 'error', message: vis.problem.message });
-  audience = vis.audience;
-  if (!hasId || isGenerator) audience = none;
+  const audience = hasId && !isGenerator ? vis.audience : none;
 
-  // Regions
   const parsed = parseVisibilityRegions(body, audience, ctx.registry);
   for (const p of parsed.problems) {
     problems.push({
@@ -211,7 +206,6 @@ export async function extractEntryFacts(
   );
   const source = typeof fm.source === 'string' ? fm.source : null;
 
-  // Template and fields
   const template = typeof fm.template === 'string' ? fm.template : null;
   const templateVersion =
     typeof fm.template_version === 'number' && Number.isInteger(fm.template_version) ? fm.template_version : null;
@@ -247,7 +241,6 @@ export async function extractEntryFacts(
     }
   }
 
-  // FTS
   const fts: FtsRow[] = [
     { part: 'head', blockOrd: null, title, aliases: aliases.join(' '), body: '', fields: '' },
   ];

@@ -27,7 +27,7 @@ export function splitFrontmatter(input: string): FrontmatterSplit {
   const yamlStart = firstNl + 1;
   let pos = yamlStart;
   while (pos <= text.length) {
-    let nl = text.indexOf('\n', pos);
+    const nl = text.indexOf('\n', pos);
     const lineEnd = nl < 0 ? text.length : nl;
     const line = text.slice(pos, lineEnd).replace(/\r$/, '');
     if (line === '---' || line === '...') {
@@ -50,8 +50,7 @@ export function splitFrontmatter(input: string): FrontmatterSplit {
       return { ...base, data: value, error: null };
     }
     if (nl < 0) break;
-    nl += 1;
-    pos = nl;
+    pos = nl + 1;
   }
   return none;
 }

@@ -83,7 +83,7 @@ export function wikiLinkSyntax(): Extension {
 }
 
 /** Parse the exact source of a wikilink/embed (`[[...]]` or `![[...]]`). */
-export function parseWikiLinkSource(raw: string): Omit<WikiLink, 'type' | 'value' | 'position'> {
+function parseWikiLinkSource(raw: string): Omit<WikiLink, 'type' | 'value' | 'position'> {
   const embed = raw.startsWith('!');
   const inner = raw.slice(embed ? 3 : 2, -2);
   let split = -1;

@@ -49,9 +49,12 @@ describe('extractEntryFacts', () => {
     expect(g.generatorKey).toBeNull();
   });
 
-  it('malformed entry visibility is an error', async () => {
-    const f = await run('A.md', `---\nid: ${ID}\nvisibility: [nobody]\n---\n`);
-    expect(f.problems.find((p) => p.code === 'visibility.unknown-id')?.severity).toBe('error');
+  it.each([
+    ['[nobody]', 'visibility.unknown-id'],
+    ['5', 'visibility.malformed-value'],
+  ])('entry visibility %s is an error (%s)', async (value, code) => {
+    const f = await run('A.md', `---\nid: ${ID}\nvisibility: ${value}\n---\n`);
+    expect(f.problems.find((p) => p.code === code)?.severity).toBe('error');
   });
 
   const bodyText = (f: Awaited<ReturnType<typeof run>>) => f.fts.filter((r) => r.part === 'body');
@@ -109,11 +112,6 @@ describe('extractEntryFacts', () => {
     const pub = f.links.find((l) => l.target === 'Pub')!;
     expect(f.regions[pub.regionOrd]!.audience.has('public')).toBe(true);
     expect(body.slice(pub.start, pub.start + pub.raw.length)).toBe(pub.raw);
-  });
-
-  it('entry-level malformed visibility value is an error', async () => {
-    const f = await run('A.md', `---\nid: ${ID}\nvisibility: 5\n---\n`);
-    expect(f.problems.find((p) => p.code === 'visibility.malformed-value')?.severity).toBe('error');
   });
 
   it('tags from narrower regions are excluded; same-audience region tags are included', async () => {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { FileStore, Platform } from '../adapters.js';
+import type { FileInfo, FileStore, Platform } from '../adapters.js';
 import { isFileNotFoundError } from '../adapters.js';
 import type { Problem } from '../problems.js';
 import { parseTemplate, type Template } from '../templates/template.js';
@@ -10,7 +10,6 @@ import { parseSettings, viewerRegistry, type ViewerRegistry, type WorldSettings 
 export class NotAWorldError extends Error {
   constructor() {
     super('Not a Purana world: purana.yaml is missing.');
-    Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'NotAWorldError';
   }
 }
@@ -47,7 +46,7 @@ export async function scanWorld(
   const { bytes: settingsBytes, settings, registry, problems: settingsProblems } = await readWorldSettings(fs);
   problems.push(...settingsProblems);
 
-  const infos: FileInfoLite[] = [];
+  const infos: FileInfo[] = [];
   for await (const f of fs.list('', { recursive: true })) infos.push(f);
   infos.sort(byPath);
 
@@ -65,14 +64,13 @@ export async function scanWorld(
   };
 
   const files: WorldScan['files'] = [];
-  const meta = async (f: FileInfoLite, bytes: Uint8Array): Promise<FileMeta> => ({
+  const meta = async (f: FileInfo, bytes: Uint8Array): Promise<FileMeta> => ({
     path: f.path,
     size: f.size,
     mtimeMs: f.mtimeMs,
     sha256: await platform.sha256(bytes),
   });
 
-  // Templates
   const templates = new Map<string, Template>();
   const invalidTemplates = new Set<string>();
   for (const f of classified.filter((x) => x.kind === 'template')) {
@@ -85,30 +83,17 @@ export async function scanWorld(
     else invalidTemplates.add(r.id);
   }
 
-  // Markdown and assets
   const ctx = { settings, registry, templates, invalidTemplates };
   const all: EntryFacts[] = [];
   const assets: FileMeta[] = [];
   for (const f of classified) {
-    if (f.kind === 'settings') {
-      files.push({ ...(await meta(f, settingsBytes)), kind: 'settings' });
-    } else if (f.kind === 'markdown') {
-      const bytes = await readFile(f.path);
-      if (!bytes) continue;
-      const m = await meta(f, bytes);
-      files.push({ ...m, kind: 'markdown' });
-      all.push(await extractMarkdownFacts(m, bytes, ctx, platform));
-    } else if (f.kind === 'asset') {
-      const bytes = await readFile(f.path);
-      if (!bytes) continue;
-      const m = await meta(f, bytes);
-      assets.push(m);
-      files.push({ ...m, kind: 'asset' });
-    } else if (f.kind === 'other') {
-      const bytes = await readFile(f.path);
-      if (!bytes) continue;
-      files.push({ ...(await meta(f, bytes)), kind: 'other' });
-    }
+    if (f.kind === 'template' || f.kind === 'ignored') continue;
+    const bytes = f.kind === 'settings' ? settingsBytes : await readFile(f.path);
+    if (!bytes) continue;
+    const m = await meta(f, bytes);
+    files.push({ ...m, kind: f.kind });
+    if (f.kind === 'markdown') all.push(await extractMarkdownFacts(m, bytes, ctx, platform));
+    else if (f.kind === 'asset') assets.push(m);
   }
 
   const { quarantined, dropped } = resolveDuplicateIds(all, opts.knownPathForId);
@@ -128,9 +113,6 @@ export async function scanWorld(
     problems,
   };
 }
-
-type FileInfoLite = { path: string; size: number; mtimeMs: number };
-
 
 /** Reads and parses purana.yaml; throws NotAWorldError when it is missing. */
 export async function readWorldSettings(

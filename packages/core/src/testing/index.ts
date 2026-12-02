@@ -16,22 +16,14 @@ const decoder = new TextDecoder();
 export function testPlatform(opts: { seed?: number; now?: number } = {}): Platform & {
   advance(ms: number): void;
 } {
-  let state = (opts.seed ?? 1) >>> 0;
+  const next = mulberry32(opts.seed ?? 1);
   let now = opts.now ?? 0;
-  const nextByte = () => {
-    // mulberry32
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) & 0xff;
-  };
   return {
     sha256: (data) => Promise.resolve(toHex(sha256Bytes(data))),
     hmacSha256: (key, data) => Promise.resolve(toHex(hmacSha256Bytes(key, data))),
     randomBytes(n) {
       const out = new Uint8Array(n);
-      for (let i = 0; i < n; i++) out[i] = nextByte();
+      for (let i = 0; i < n; i++) out[i] = next() & 0xff;
       return out;
     },
     now: () => now,
@@ -41,18 +33,14 @@ export function testPlatform(opts: { seed?: number; now?: number } = {}): Platfo
   };
 }
 
-export interface MemoryFileStoreOptions {
-  /**
-   * Emulates a case-insensitive, case-preserving file system (APFS, NTFS): one file per case-folded
-   * path, and rename/remove/writeAtomic find an existing file by any case. stat and read stay
-   * case-exact, as the FileStore contract requires.
-   */
-  caseInsensitive?: boolean;
-}
-
 export function memoryFileStore(
   files: Record<string, string | Uint8Array> = {},
-  opts: MemoryFileStoreOptions = {},
+  /**
+   * `caseInsensitive` emulates a case-insensitive, case-preserving file system (APFS, NTFS): one file
+   * per case-folded path, and rename/remove/writeAtomic find an existing file by any case. stat and
+   * read stay case-exact, as the FileStore contract requires.
+   */
+  opts: { caseInsensitive?: boolean } = {},
 ): FileStore & {
   snapshot(): Record<string, string>;
   setMtime(path: string, ms: number): void;
@@ -308,6 +296,7 @@ ${fence}
 const SYLLABLES = ['ba', 'ke', 'li', 'mo', 'nu', 'ra', 'se', 'ti', 'vo', 'za', 'du', 'fe', 'ga', 'hi', 'jo', 'ku'];
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
+/** mulberry32: a seeded generator of uint32 values. */
 function mulberry32(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -315,7 +304,7 @@ function mulberry32(seed: number): () => number {
     let t = s;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    return (t ^ (t >>> 14)) >>> 0;
   };
 }
 
@@ -339,7 +328,8 @@ function syllableWord(n: number, minDigits = 3): string {
  * 0.5% invalid YAML and 0.5% missing ids.
  */
 export function generateWorld(opts: { seed: number; entries: number; players?: number; groups?: number }): Record<string, string> {
-  const rng = mulberry32(opts.seed);
+  const next = mulberry32(opts.seed);
+  const rng = () => next() / 2 ** 32;
   const int = (n: number) => Math.floor(rng() * n);
   const pick = <T>(xs: readonly T[]): T => xs[int(xs.length)] as T;
   const sample = sampleWorld();

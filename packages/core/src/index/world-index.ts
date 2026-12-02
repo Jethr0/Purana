@@ -3,7 +3,7 @@ import type { Database, DbConnection, FileInfo, FileStore, Platform } from '../a
 import type { Problem } from '../problems.js';
 import { classifyPath } from '../world/classify.js';
 import { NotAWorldError, readWorldSettings, scanWorld } from '../world/load.js';
-import { applyIncremental, NeedsRebuild, type Probe } from './incremental.js';
+import { applyIncremental, NeedsRebuild, type IncrementalResult, type Probe } from './incremental.js';
 import { applySchema, dropSchema, SCHEMA_VERSION } from './schema.js';
 import { writeScan } from './writer.js';
 
@@ -15,12 +15,8 @@ export interface IndexDeps {
   indexPath: string;
 }
 
-export interface SyncReport {
+export interface SyncReport extends IncrementalResult {
   rebuilt: boolean;
-  added: string[];
-  changed: string[];
-  removed: string[];
-  renamed: { from: string; to: string; id: string }[];
   problemCount: number;
 }
 
@@ -96,10 +92,7 @@ export async function openIndex(deps: IndexDeps): Promise<WorldIndex> {
   const rebuild = async (): Promise<SyncReport> => {
     const known = await knownPaths();
     const scan = await scanWorld(fs, platform, { knownPathForId: (id) => known.get(id) });
-    const problems = await writeScan(c, scan, {
-      schemaVersion: SCHEMA_VERSION,
-      builtAt: new Date(platform.now()).toISOString(),
-    });
+    const problems = await writeScan(c, scan, new Date(platform.now()).toISOString());
     needsRebuild = false;
     return {
       rebuilt: true,
