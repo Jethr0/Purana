@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Pure TS (no DOM, Node or React): imported by the Tauri worker and by Electron's utility process.
+// Pure TS (no DOM, Node or React): imported by the Tauri worker.
 
 export interface SpikeResult {
-  shell: 'tauri' | 'electron';
+  shell: 'tauri';
   os: 'macos' | 'windows' | 'linux';
   entries: number;
   coldRebuildMs: number;

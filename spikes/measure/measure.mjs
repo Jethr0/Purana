@@ -3,7 +3,7 @@
 // Measures one shell: scenario run (SpikeResult), optional contract run (Tauri), then an idle run whose
 // whole process tree's memory is sampled (idleMemoryBytes: macOS phys_footprint, Windows private working set,
 // Linux PSS; idleRssBytes: resident set). The idle run is repeated 3 times; the median launch is reported. Every run uses a FRESH copy of the pristine world.
-// Usage: node spikes/measure/measure.mjs --shell tauri|electron --app <executable> --installer <file>
+// Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file>
 //          --world <pristine dir> --out <file> [--contract]
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -217,8 +217,8 @@ async function main() {
       world: { type: 'string' }, out: { type: 'string' }, contract: { type: 'boolean', default: false },
     },
   });
-  if (!['tauri', 'electron'].includes(values.shell) || !values.app || !values.installer || !values.world || !values.out) {
-    console.error('Usage: node spikes/measure/measure.mjs --shell tauri|electron --app <executable> --installer <file> --world <dir> --out <file> [--contract]');
+  if (values.shell !== 'tauri' || !values.app || !values.installer || !values.world || !values.out) {
+    console.error('Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file> --world <dir> --out <file> [--contract]');
     process.exit(64);
   }
   if (!OS) throw new Error(`unsupported platform ${process.platform}`);

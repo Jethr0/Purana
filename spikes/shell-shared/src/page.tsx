@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The minimal spike page, shared by the Tauri app and the Electron baseline.
+// The minimal spike page used by the Tauri app.
 import type { SpikeResult } from './result.js';
 
 export const PROBE_PATH = 'assets/probe.png';

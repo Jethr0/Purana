@@ -2,5 +2,3 @@ packages:
   - "packages/*"
   - "apps/*"
   - "spikes/*"
-allowBuilds:
-  electron-winstaller: false

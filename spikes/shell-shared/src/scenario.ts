@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Pure TS (no DOM, Node or React): runs in the Tauri worker and in Electron's utility process.
+// Pure TS (no DOM, Node or React): runs in the Tauri worker.
 import { openIndex, type Database, type FileStore, type Platform } from '@purana/core';
 import type { SpikeResult } from './result.js';
 
