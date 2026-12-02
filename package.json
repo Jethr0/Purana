@@ -1,0 +1,26 @@
+{
+  "name": "purana",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "license": "AGPL-3.0-or-later",
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r --filter \"./packages/*\" --workspace-concurrency=1 exec tsc --noEmit -p tsconfig.test.json && tsc -b packages/core packages/adapter-node packages/cli",
+    "licenses:check": "node scripts/check-licenses.mjs",
+    "bench": "vitest bench --run --config bench/vitest.config.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.6",
+    "eslint": "^10.14.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.72.1",
+    "vitest": "^5.1.0"
+  }
+}

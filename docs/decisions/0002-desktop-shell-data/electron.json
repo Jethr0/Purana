@@ -1,0 +1,172 @@
+{
+  "shell": "electron",
+  "os": "macos",
+  "installerBytes": 121236310,
+  "idleMemoryBytes": 128915480,
+  "idleRssBytes": 555597824,
+  "result": {
+    "shell": "electron",
+    "os": "macos",
+    "entries": 10000,
+    "coldRebuildMs": 3253.6,
+    "editMs": 43.2,
+    "imageLoaded": true
+  },
+  "memoryBreakdown": [
+    {
+      "pid": 12779,
+      "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/MacOS/Purana Spike",
+      "memoryBytes": 47400640,
+      "rssBytes": 168509440
+    },
+    {
+      "pid": 12781,
+      "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+      "memoryBytes": 25936856,
+      "rssBytes": 79970304
+    },
+    {
+      "pid": 12782,
+      "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+      "memoryBytes": 7013216,
+      "rssBytes": 49381376
+    },
+    {
+      "pid": 12784,
+      "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper (Renderer).app/Contents/MacOS/Purana Spike Helper (Renderer)",
+      "memoryBytes": 19793120,
+      "rssBytes": 102203392
+    },
+    {
+      "pid": 12785,
+      "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+      "memoryBytes": 28771648,
+      "rssBytes": 155533312
+    }
+  ],
+  "idleRuns": [
+    {
+      "idleMemoryBytes": 129783904,
+      "idleRssBytes": 561152000,
+      "memoryBreakdown": [
+        {
+          "pid": 12546,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/MacOS/Purana Spike",
+          "memoryBytes": 47908592,
+          "rssBytes": 168951808
+        },
+        {
+          "pid": 12547,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 24839128,
+          "rssBytes": 79953920
+        },
+        {
+          "pid": 12548,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 7029576,
+          "rssBytes": 49430528
+        },
+        {
+          "pid": 12549,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper (Renderer).app/Contents/MacOS/Purana Spike Helper (Renderer)",
+          "memoryBytes": 19694792,
+          "rssBytes": 102203392
+        },
+        {
+          "pid": 12550,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 30311816,
+          "rssBytes": 160612352
+        }
+      ],
+      "samples": [
+        129783904,
+        129783904,
+        129849440
+      ]
+    },
+    {
+      "idleMemoryBytes": 128915480,
+      "idleRssBytes": 555597824,
+      "memoryBreakdown": [
+        {
+          "pid": 12779,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/MacOS/Purana Spike",
+          "memoryBytes": 47400640,
+          "rssBytes": 168509440
+        },
+        {
+          "pid": 12781,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 25936856,
+          "rssBytes": 79970304
+        },
+        {
+          "pid": 12782,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 7013216,
+          "rssBytes": 49381376
+        },
+        {
+          "pid": 12784,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper (Renderer).app/Contents/MacOS/Purana Spike Helper (Renderer)",
+          "memoryBytes": 19793120,
+          "rssBytes": 102203392
+        },
+        {
+          "pid": 12785,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 28771648,
+          "rssBytes": 155533312
+        }
+      ],
+      "samples": [
+        128915480,
+        128915480,
+        128948248
+      ]
+    },
+    {
+      "idleMemoryBytes": 125278328,
+      "idleRssBytes": 558710784,
+      "memoryBreakdown": [
+        {
+          "pid": 13004,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/MacOS/Purana Spike",
+          "memoryBytes": 47531736,
+          "rssBytes": 168886272
+        },
+        {
+          "pid": 13005,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 21316592,
+          "rssBytes": 78954496
+        },
+        {
+          "pid": 13006,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 7078776,
+          "rssBytes": 49446912
+        },
+        {
+          "pid": 13007,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper (Renderer).app/Contents/MacOS/Purana Spike Helper (Renderer)",
+          "memoryBytes": 18547912,
+          "rssBytes": 100941824
+        },
+        {
+          "pid": 13011,
+          "name": "<home>/Documents/Purana/spikes/electron-baseline/release/mac-arm64/Purana Spike.app/Contents/Frameworks/Purana Spike Helper.app/Contents/MacOS/Purana Spike Helper",
+          "memoryBytes": 30803312,
+          "rssBytes": 160481280
+        }
+      ],
+      "samples": [
+        125278328,
+        125278328,
+        125294712
+      ]
+    }
+  ]
+}

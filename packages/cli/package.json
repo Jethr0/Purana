@@ -1,0 +1,17 @@
+{
+  "name": "@purana/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "bin": {
+    "purana": "./dist/bin.js"
+  },
+  "dependencies": {
+    "@purana/core": "workspace:*",
+    "@purana/adapter-node": "workspace:*"
+  }
+}
