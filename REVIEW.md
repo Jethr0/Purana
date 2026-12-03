@@ -22,7 +22,7 @@ Use this for every pull request, whether a human or an AI tool wrote it. Tick wh
 
 ## Architecture
 
-- [ ] `packages/core` imports no Node, Electron or DOM APIs, and no native modules were added.
+- [ ] `packages/core` imports no Node, Electron, Tauri or DOM APIs, and no native modules were added.
 - [ ] No decision logic was added to the UI. It lives in core behind the `CoreApi`.
 - [ ] SQL stays read-only. No SQL path writes to the world.
 

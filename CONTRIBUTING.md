@@ -33,7 +33,7 @@ This adds `Signed-off-by: Your Name <you@example.com>`. CI rejects pull requests
 
 - Follow test-driven development: write a failing test, make it pass, then tidy up.
 - Changes that touch visibility, `project()`, export or MCP need canary leak test coverage. See `REVIEW.md`.
-- Keep `packages/core` free of Node and Electron imports, and never add native Node modules.
+- Keep `packages/core` free of Node, Electron and Tauri imports, and never add native Node modules.
 - Use Conventional Commit messages (`feat(core): …`, `fix(export): …`).
 - New dependencies must be AGPL-compatible. CI checks this.
 - Commands (as tooling lands in milestone 1): `pnpm install`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

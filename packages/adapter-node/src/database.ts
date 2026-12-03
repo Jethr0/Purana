@@ -88,7 +88,6 @@ type Reply = { id?: number; ready?: true; rows?: unknown[]; error?: string };
 /**
  * node:sqlite exposes no interrupt/progress-handler API and worker.terminate() cannot stop a native
  * sqlite3_step loop, so read-only queries run in a child process that is SIGKILLed on timeout.
- * ELECTRON_RUN_AS_NODE makes process.execPath behave as plain Node when the host is Electron.
  */
 class ReadOnlyConnection implements DbConnection {
   #path: string;
@@ -106,7 +105,6 @@ class ReadOnlyConnection implements DbConnection {
   #spawn(): Promise<ChildProcess> {
     const child = fork(WORKER_PATH, [this.#path], {
       execPath: process.execPath,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     const ready = new Promise<ChildProcess>((resolvePromise, reject) => {

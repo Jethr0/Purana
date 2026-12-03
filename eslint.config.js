@@ -22,15 +22,21 @@ export default tseslint.config(
       } },
   },
   {
-    // packages/core is pure TypeScript: no Node built-ins, Electron, DOM or adapter-node.
-    files: ['packages/core/src/**/*.ts'],
+    // packages/core is pure TypeScript: no Node built-ins, Electron, Tauri, DOM or adapter-node.
+    files: ['packages/core/src/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
           paths: [...nodeBuiltins, 'electron', '@purana/adapter-node'],
-          patterns: ['node:*', ...nodeBuiltins.map((m) => `${m}/*`), 'electron/*', '@purana/adapter-node/*'],
+          patterns: ['node:*', ...nodeBuiltins.map((m) => `${m}/*`), 'electron/*', '@tauri-apps/*', '@purana/adapter-node/*'],
         },
+      ],
+      // no-restricted-imports sees only static imports, so core has no dynamic imports or import types.
+      'no-restricted-syntax': [
+        'error',
+        { selector: 'ImportExpression', message: 'packages/core does not use dynamic import().' },
+        { selector: 'TSImportType', message: "packages/core does not use import('...') types." },
       ],
       'no-restricted-globals': [
         'error',

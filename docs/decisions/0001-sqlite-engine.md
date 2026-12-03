@@ -5,7 +5,7 @@ Status: accepted (2026-11-06); partly superseded by [ADR 0003](0003-desktop-sqli
 ## Decision
 
 Use Node's built-in `node:sqlite` (`DatabaseSync`). No native addon and no wasm fallback (`node-sqlite3-wasm`) is needed.
-Read-write connections run in-process with WAL; read-only connections run in a forked child process (`child_process.fork` of `query-worker`, `execPath: process.execPath`, `ELECTRON_RUN_AS_NODE=1` so it behaves as plain Node when the host is Electron).
+Read-write connections run in-process with WAL; read-only connections run in a forked child process (`child_process.fork` of `query-worker`, `execPath: process.execPath`). Until 2026-12-03 the fork also set `ELECTRON_RUN_AS_NODE=1` for an Electron host; that was removed when the shell became Tauri (desktop-shell spec D-9).
 A runaway query is stopped with `SIGKILL` on timeout and a fresh child is started on the next call. `open(..., 'readonly')` waits for a ready/error handshake from the child and rejects if the file cannot be opened; a child that dies while idle is forgotten and respawned on the next query.
 Why not `worker_threads`: `node:sqlite` (Node 24.22) has no interrupt or progress-handler API, and `worker.terminate()` cannot interrupt a native `sqlite3_step` loop (the query kept burning CPU and the host could not exit). A process kill is the only reliable stop.
 
