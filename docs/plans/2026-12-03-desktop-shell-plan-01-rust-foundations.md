@@ -21,7 +21,7 @@ The spec's work is split into two plans. Each ends in working, tested software.
 | **1** | **Rust foundations (this plan)** | workspace and Rust checks (D-10, D-12, D-15 groundwork), confinement and change primitives (D-3, D-6), `index-db` with the authorizer (D-4, D-5) | spec approved |
 | 2 | Watcher, IPC and bindings (see "Next plan") | `watch` (D-7), `shell-api`, Tauri commands, capabilities in full, asset scheme, `ts-rs` bindings and parity check (D-11), `packages/adapter-host`, D-8 limits, D-15 test feature | 1 |
 
-Later plans (not in this series yet): the in-app contract run on all three OSes, `adapter-node` clean-up (D-9), the memory work (D-13), end-to-end tests (D-14), ADR 0003 and the follow-up edits to other documents (spec §6.2).
+Later plans (not in this series yet): the in-app contract run on all three OSes, the memory work (D-13), end-to-end tests (D-14) and the follow-up edits to other documents (spec §6.2). Already done outside this plan: ADR 0003 (`docs/decisions/0003-desktop-sqlite-engine.md`) and the `adapter-node` clean-up (D-9).
 
 ## Global Constraints
 
@@ -438,7 +438,7 @@ Spec: D-4, D-5 items 1, 2, 3 (limits and flags) and 7. G-4. MUST 8 (part). Spec 
   - **Review Focus 5:** `tampered_schema_is_not_executed` (create an index file whose schema holds a view that calls a function; open it read-write and read-only under `trusted_schema = OFF`; selecting from the view fails with `db.denied` or `db.sql`, and the function does not run).
   - `fts5_unicode61_and_trigram`, `json1` (ported from the spike's `db.rs` tests: MATCH `cafe` finds `Café harbour`; trigram MATCH `見の港` finds `潮見の港町`).
 - [ ] **Step 2: Run** `cargo test -p index-db` — Expected: FAIL. **Step 3: Implement** (port the handle table, `Arc<Handle>`, `InterruptHandle` and `closing` flag from the spike's `db.rs`). **Step 4: Run** — Expected: PASS; fmt and clippy exit 0.
-- [ ] **Step 5: Verify the engine pin.** **Verify** (D-4): `SELECT sqlite_version()` returns `3.54.1` with `rusqlite` 0.43.0 `bundled`. If it does not, the plan's version statement changes and the ADR 0003 draft (later plan) records the real one. Also verify the build needs only the platform C compiler (a clean `cargo build -p index-db` on a machine with Xcode tools, no extra packages).
+- [ ] **Step 5: Verify the engine pin.** **Verify** (D-4): `SELECT sqlite_version()` returns `3.54.1` with `rusqlite` 0.43.0 `bundled`. If it does not, the plan's version statement and ADR 0003 are updated to the real one. Also verify the build needs only the platform C compiler (a clean `cargo build -p index-db` on a machine with Xcode tools, no extra packages).
 - [ ] **Step 6: Commit** `git commit -s -m "feat(index-db): fixed open targets, single writer, hardened setup"`
 
 ---
@@ -512,7 +512,7 @@ Spec: D-5 items 5 and 6, D-4 (interrupt), Q-6 (answered: error), G-4. MUST 13 an
 | Spec item | Where in this plan |
 |---|---|
 | D-3 (confinement, `cap-std`, fail closed, reserved paths) | Tasks 6, 7, 8, 11, 12 |
-| D-4 (rusqlite bundled; ADR 0003 and the two-engine rule are later) | Task 14 (engine pin verified); ADR 0003 in a later plan |
+| D-4 (rusqlite bundled; ADR 0003 is recorded; the two-engine rule is later) | Task 14 (engine pin verified) |
 | D-5 items 1 to 7 | Tasks 14, 15, 16 (item 7, `db_reset_index`, is a `shell-api` command in Plan 2) |
 | D-6 items 1 to 6 | Tasks 6, 10, 11, 13 |
 | D-8 item 5 (list order) | Task 9 (Rust half; contract suite in Plan 2) |
