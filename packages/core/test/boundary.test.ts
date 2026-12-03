@@ -17,7 +17,7 @@ describe('core import boundary', () => {
     const msgs = await lintAsCore(`import { readFile } from 'node:fs'; export const r = readFile;`);
     expect(msgs.map((m) => m.ruleId)).toContain('no-restricted-imports');
   });
-  it.each(['util', 'stream/promises', 'url', 'node:sqlite', 'http', 'fs/promises', 'electron', '@purana/adapter-node'])(
+  it.each(['util', 'stream/promises', 'url', 'node:sqlite', 'http', 'fs/promises', 'electron', '@tauri-apps/api', '@tauri-apps/api/core', '@tauri-apps/plugin-fs', '@purana/adapter-node'])(
     'rejects %s in core src',
     async (mod) => {
       const msgs = await lintAsCore(`import * as m from '${mod}'; export const r = m;`);

@@ -22,14 +22,14 @@ export default tseslint.config(
       } },
   },
   {
-    // packages/core is pure TypeScript: no Node built-ins, Electron, DOM or adapter-node.
+    // packages/core is pure TypeScript: no Node built-ins, Electron, Tauri, DOM or adapter-node.
     files: ['packages/core/src/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
           paths: [...nodeBuiltins, 'electron', '@purana/adapter-node'],
-          patterns: ['node:*', ...nodeBuiltins.map((m) => `${m}/*`), 'electron/*', '@purana/adapter-node/*'],
+          patterns: ['node:*', ...nodeBuiltins.map((m) => `${m}/*`), 'electron/*', '@tauri-apps/*', '@purana/adapter-node/*'],
         },
       ],
       'no-restricted-globals': [
