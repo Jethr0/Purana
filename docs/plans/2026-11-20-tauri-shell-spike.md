@@ -1,6 +1,6 @@
 # Tauri Shell Spike Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Measure whether a Tauri 2 shell running Purana's TypeScript core in a Web Worker meets the speed, size and memory gates of the desktop shell side spec on macOS, Windows and Linux, and record the outcome in `docs/decisions/0002-desktop-shell.md`.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Tauri 2 (latest 2.x), Rust stable (`rusqlite` with `bundled`, `notify`, `serde`), TypeScript, React, Vite, `@vitest/expect` + `chai` (in-app contract run), Electron + electron-builder (baseline), Node 24, pnpm.
 
-**Spec:** `docs/superpowers/specs/2026-11-19-desktop-shell-alternatives-design.md` (§4 common architecture, §7 spike and gates, §9 decisions). Background: `docs/superpowers/specs/2026-11-06-milestone-1-core-design.md` §2, §6, §14.
+**Spec:** `docs/specs/2026-11-19-desktop-shell-alternatives-design.md` (§4 common architecture, §7 spike and gates, §9 decisions). Background: `docs/specs/2026-11-06-milestone-1-core-design.md` §2, §6, §14.
 
 ## Preconditions (resolve before Task 1)
 

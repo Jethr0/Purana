@@ -13,7 +13,7 @@ The plugin API package (@purana/plugin-api: types and SDK) is licensed under
 the MIT License, so that plugins never need to import AGPL-licensed code.
 
 All contributions require a Developer Certificate of Origin (DCO) sign-off
-(`git commit -s`). See docs/superpowers/specs/2026-11-06-milestone-1-core-design.md,
+(`git commit -s`). See docs/specs/2026-11-06-milestone-1-core-design.md,
 section "License and contribution policy".
 
 Contributed art (icons, illustrations, theme art and export site visuals,

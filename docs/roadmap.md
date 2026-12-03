@@ -1,6 +1,6 @@
 # Purana Roadmap
 
-Purana is built in six milestones. **1.0 = Milestone 5.** Each milestone gets its own design spec in `docs/superpowers/specs/` before any implementation plan is written. The open questions listed here are the ones that milestone's spec must settle; everything already decided (storage model, ids, visibility, `project()`, licensing) carries forward unchanged.
+Purana is built in six milestones. **1.0 = Milestone 5.** Each milestone gets its own design spec in `docs/specs/` before any implementation plan is written. The open questions listed here are the ones that milestone's spec must settle; everything already decided (storage model, ids, visibility, `project()`, licensing) carries forward unchanged.
 
 Principles that hold for every milestone:
 
@@ -14,7 +14,7 @@ Principles that hold for every milestone:
 
 ## M1 — Core
 
-**Spec:** [2026-11-06-milestone-1-core-design.md](superpowers/specs/2026-11-06-milestone-1-core-design.md)
+**Spec:** [2026-11-06-milestone-1-core-design.md](specs/2026-11-06-milestone-1-core-design.md)
 
 **Scope:** world folder and `purana.yaml`; entries with ULID ids; templates with typed fields, versioning and lazy migration; SQLite index (links, tags, relations, FTS5); change API with atomic writes, conflict handling and an undo journal; hybrid editor (fields panel + TipTap body saving only changed blocks); article read view; visibility per entry, field and block (fail closed); `project()` and the static player export with the "newly visible" confirmation; effective-visibility badge and "View as player"; name generators and random tables compatible with the DM's existing format; read-only MCP; Obsidian compatibility.
 

@@ -1,6 +1,6 @@
 # REVIEW.md: PR checklist
 
-Use this for every pull request, whether a human or an AI tool wrote it. Tick what applies. Explain every "no" in the PR. Background is in `AGENTS.md` and the milestone specs in `docs/superpowers/specs/`.
+Use this for every pull request, whether a human or an AI tool wrote it. Tick what applies. Explain every "no" in the PR. Background is in `CONTRIBUTING.md` and the milestone specs in `docs/specs/`.
 
 ## Leaks (visibility and `project()`)
 
