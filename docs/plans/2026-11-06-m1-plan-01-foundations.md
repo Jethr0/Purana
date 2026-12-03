@@ -1,6 +1,6 @@
 # M1 Plan 1 — Foundations Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A headless core that opens a world folder, parses every file, resolves links, computes visibility audiences, builds and incrementally updates the SQLite index, and reports problems through `purana check` / `purana index`.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 24 LTS, TypeScript 5 (strict, ESM, `NodeNext`), pnpm workspaces, Vitest, ESLint (flat config), `yaml` (CST-preserving), `mdast-util-from-markdown` + `micromark-extension-gfm` + `mdast-util-gfm`, `picomatch`, `chokidar` v4, `node:sqlite`, Electron (spike only).
 
-**Spec:** `docs/superpowers/specs/2026-11-06-milestone-1-core-design.md` (sections cited as §n).
+**Spec:** `docs/specs/2026-11-06-milestone-1-core-design.md` (sections cited as §n).
 
 ## Plan series for M1
 

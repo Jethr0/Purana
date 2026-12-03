@@ -16,7 +16,7 @@ you can host anywhere.
 
 **Design phase.** There is no code yet.
 
-- [Milestone 1 (core) design spec](docs/superpowers/specs/2026-11-06-milestone-1-core-design.md)
+- [Milestone 1 (core) design spec](docs/specs/2026-11-06-milestone-1-core-design.md)
 - [Roadmap](docs/roadmap.md)
 
 ## License

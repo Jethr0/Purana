@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-06
 - **Status:** Draft, awaiting review
-- **Scope:** Milestone 1 only. Later milestones are sketched in [the roadmap](../../roadmap.md) and each gets its own spec.
+- **Scope:** Milestone 1 only. Later milestones are sketched in [the roadmap](../roadmap.md) and each gets its own spec.
 
 All examples in this document use a made-up sample world, *The Shattered Coast*. None of it comes from a real campaign.
 

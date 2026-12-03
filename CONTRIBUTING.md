@@ -4,7 +4,7 @@ Thanks for helping! Purana is a community project: a local-first, open worldbuil
 
 Before you start, read:
 
-- [`AGENTS.md`](AGENTS.md): the project's architecture rules and content rules (written for AI tools, but it is the best short summary for people too).
+- [The Milestone 1 core design spec](docs/specs/2026-11-06-milestone-1-core-design.md): the project's architecture rules and content rules. Specs are the source of truth.
 - [`REVIEW.md`](REVIEW.md): the checklist every pull request is reviewed against.
 - [`docs/roadmap.md`](docs/roadmap.md): what is being built, and in which order.
 
@@ -12,9 +12,10 @@ Before you start, read:
 
 Purana is built in milestones. Every milestone (and every large feature) follows the same path:
 
-1. **Spec.** A design document in `docs/superpowers/specs/` describes what will be built, why, and the rules it must follow. The maintainer approves it before any code is written.
-2. **Plan.** An implementation plan in `docs/superpowers/plans/` breaks the spec into small, test-first tasks.
-3. **Code.** Pull requests implement plan tasks.
+1. **Spec.** A design document in `docs/specs/` describes what will be built, why, and the rules it must follow. New specs start from [`docs/specs/TEMPLATE.md`](docs/specs/TEMPLATE.md). The maintainer approves a spec before any code is written.
+2. **Plan.** An implementation plan in `docs/plans/` breaks the spec into small tasks. Each task ends in a state you can check, and starts with a failing test where that's practical.
+3. **Code.** Pull requests into `develop` implement plan tasks and report the checks they ran (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm licenses:check`). The maintainer reviews and merges; releases go from `develop` to `main`.
+4. **Decisions.** Significant choices and their reasons are recorded as ADRs in `docs/decisions/`.
 
 If you want to change how something works, open an issue or a spec change first, not a large PR. Small fixes and docs improvements can go straight to a PR.
 

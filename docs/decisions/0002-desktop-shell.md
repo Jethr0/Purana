@@ -21,7 +21,7 @@ No migration starts from this record. The maintainer decides what happens next (
 
 ## Context
 
-Purana is currently planned on Electron. The side spec `docs/superpowers/specs/2026-11-19-desktop-shell-alternatives-design.md` asked whether Tauri 2 (a Rust shell that uses the operating system's web view) would give a much smaller and lighter app. Section 7 of that spec defines a throwaway spike with pass/fail gates on macOS, Windows and Linux. This record holds the spike's results.
+Purana is currently planned on Electron. The side spec `docs/specs/2026-11-19-desktop-shell-alternatives-design.md` asked whether Tauri 2 (a Rust shell that uses the operating system's web view) would give a much smaller and lighter app. Section 7 of that spec defines a throwaway spike with pass/fail gates on macOS, Windows and Linux. This record holds the spike's results.
 
 ## Method
 
