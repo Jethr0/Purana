@@ -1,6 +1,6 @@
 # 0001 — SQLite engine: built-in `node:sqlite`
 
-Status: accepted (2026-11-06)
+Status: accepted (2026-11-06); partly superseded by [ADR 0003](0003-desktop-sqlite-engine.md)
 
 ## Decision
 
@@ -11,7 +11,7 @@ Why not `worker_threads`: `node:sqlite` (Node 24.22) has no interrupt or progres
 
 ## Constraints
 
-> Superseded (2026-12-03) by [ADR 0003](0003-desktop-sqlite-engine.md): the desktop shell is Tauri 2 and opens SQLite in Rust, so no Electron spawner is planned. The rest of this record still governs `adapter-node`.
+> Superseded (2026-12-03) by [ADR 0003](0003-desktop-sqlite-engine.md): the desktop shell is Tauri 2 and opens SQLite in Rust, so no Electron spawner is planned. The rest of this record still governs `adapter-node`, except `ELECTRON_RUN_AS_NODE`, which spec D-9 removes.
 
 The `child_process.fork` + `ELECTRON_RUN_AS_NODE=1` path is for plain Node and development only. Packaged Electron builds are hardened with the `RunAsNode` fuse disabled, so `ELECTRON_RUN_AS_NODE` has no effect there. The packaged Electron host is therefore expected to inject a `utilityProcess.fork`-based spawner for the read-only query child (the spike above shows `node:sqlite` and every check passing in a utility process). That injection point belongs to the desktop shell milestone; no code change is made in Plan 1.
 

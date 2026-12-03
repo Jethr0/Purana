@@ -36,7 +36,7 @@ Use this for every pull request, whether a human or an AI tool wrote it. Tick wh
 ## Licensing and content
 
 - [ ] **Where did new data come from?** Synthetic fixtures only. Game content only from SRD/ORC/CC packs with a license manifest. Real-world name data cites its source. No commercial book is named anywhere.
-- [ ] Is every **new dependency** AGPL-compatible, on the license allowlist, and free of native builds?
+- [ ] Is every **new dependency** AGPL-compatible, on the license allowlist, and free of native builds (native code only in the Rust crates under `apps/desktop`)?
 - [ ] New source files have the SPDX header (`AGPL-3.0-or-later`, or `MIT` in `@purana/plugin-api`). Art is CC-BY-SA-4.0 and credited in `art/CREDITS.md`.
 - [ ] Every commit has a DCO `Signed-off-by:` line.
 
