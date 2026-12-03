@@ -1,6 +1,6 @@
 # Purana: Tauri 2 desktop shell
 
-- **Status:** Draft, awaiting the maintainer's review. Every decision below is a proposal ("Agreed by: pending (Jethro)"). Per ADR 0002 ("Decision (2026-12-01)"), no Tauri app code is written until this spec is approved.
+- **Status:** Approved by Jethro, 2026-12-03. Every decision and open question below records the maintainer's answer. Items marked "to verify" are checked during implementation; a finding that contradicts a decision comes back as a spec change.
 - **Scope:** how the desktop app hosts Purana's TypeScript core and React UI in Tauri 2: process layout, the Rust command surface, renderer isolation, SQLite, atomic writes, the watcher, repo and crate layout, the checks that guard the Rust side, the memory budget and end-to-end testing. It replaces the Electron-specific parts of the M1 spec. It does not change the core, the world file format, the index schema or any user-visible behaviour.
 - **Related:** ADR 0002 (desktop shell, Tauri 2 by maintainer decision), ADR 0001 (SQLite engine), M1 spec `docs/specs/2026-11-06-milestone-1-core-design.md` (§2, §6, §7, §9–10, §12, §14, §15.4, §19), side spec `docs/specs/2026-11-19-desktop-shell-alternatives-design.md`, spike plan `docs/plans/2026-11-20-tauri-shell-spike.md`, spike code `spikes/tauri-shell/` and `spikes/shell-shared/`.
 
@@ -198,7 +198,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   - Script injection stays the thing to prevent: strict CSP, no remote content, no raw HTML from user content (M1 §10.3 item 15 applies to the app's own rendering too), sanitised markdown rendering.
   - B stays the documented upgrade path if the maintainer wants the Electron-strength boundary back (Q-1). Nothing in A blocks it: `adapter-host` already talks to a transport, not to Tauri.
 - **What runs in Rust:** confinement and file primitives (D-3, D-6), SQLite handles (D-4, D-5), the watcher (D-7), the `purana-asset://` scheme, native dialogs, world/export-grant persistence, navigation lock. Nothing that decides visibility, links, conflicts or projection.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: A. B (a hidden core web view) stays the documented upgrade path.
 
 ### D-2. Renderer isolation under Tauri (the Tauri form of the renderer-isolation rule)
 
@@ -214,9 +214,9 @@ Every decision lists options, a recommendation and its approval state. None is a
   5. **Navigation lock.** The window is built in Rust with an `on_navigation` handler that allows only the app's own origin, and new-window requests are denied (the exact Tauri 2 hook for new windows is to verify; the spike did not implement either, ADR 0002 MUSTs "Navigation lock").
   6. **External links** go through one command, `open_external(url)`: `https:` only, length-capped, and Rust shows a native confirmation with the full URL before handing it to the system browser. Reason: under D-1 A, an injected script could otherwise use "open link" as a channel to send world text off the machine. The CSP already blocks `fetch` to the network.
   7. **Paths never come from the web view as absolute paths.** World roots and export folders are chosen through native dialogs run by Rust (`world_pick`, `export_grant`). Recent worlds are reopened by id. A root is refused if it is a file-system root, the user's home folder itself, or the app's own config folder.
-  8. **Drag and drop of files is off** (`dragDropEnabled: false`) in M1, so the web view never learns absolute paths outside the world. Importing dropped files needs its own design.
+  8. **Drag and drop of files is handled in Rust** (in M1 scope, Q-15). A Rust handler receives the window's drop event, and the web view never receives the dropped absolute paths (how to keep Tauri's built-in drop event, which carries paths, from reaching the web view: to verify). Rust checks each dropped item (a regular file, within the D-8 size cap, an allowed type), copies it into a staging folder `.purana/imports/<id>/` inside the world with the D-6 atomic-write primitives, and returns only an import id and the file names. Core then moves the files into place through the change API (M1 §7), as one journalled change. Dropped folders are refused in M1.
   9. **No devtools in release builds** (Tauri's default; the config test asserts the `devtools` feature is off in the release profile).
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: A, with drag and drop handled in Rust (item 8, Q-15).
 
 ### D-3. How are paths confined: Tauri scopes or Rust code?
 
@@ -230,7 +230,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   - **Walk-up only on `NotFound`.** Any other metadata error (`EACCES`, `ENOTDIR`, …) fails closed with `outside_world`. The spike walks up on any error (`world.rs`, `while probe.symlink_metadata().is_err()`); that is the first MUST.
   - **Reserved paths.** File commands refuse `.purana/index.sqlite` and its `-wal`, `-shm` and `-journal` files. Only `index-db` opens them.
   - This also answers the side spec's §5 reason 2 ("confined by configuration"): command access is configuration; path confinement is code, tested by proptest (D-12).
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended, using `cap-std` (Q-4).
 
 ### D-4. Which SQLite engine does the desktop app use, and what happens to ADR 0001?
 
@@ -243,7 +243,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   - A new **ADR 0003, "SQLite engine in the desktop shell: rusqlite (bundled)"** records the engine, the bundled SQLite version, the passing checks per OS, and the authorizer (D-5). (Alternative: amend ADR 0001; see Q-11.)
   - **Two engines, one file.** The app writes `.purana/index.sqlite` with rusqlite's bundled SQLite; the CLI and MCP may read it with `node:sqlite`. Both are SQLite 3, and the index is derived, so a mismatch is never data loss. The rule: the index records `schema_version` (M1 §6.2 `meta`); both engines run the same index test suite; the minimum SQLite version for both is the higher of what FTS5 `trigram` needs and what CI tests. A reader that cannot use the file rebuilds in memory, as M1 §12.1 already says for MCP.
   - **Query timeouts** use `sqlite3_interrupt` through rusqlite's `InterruptHandle` (spike). The ADR 0001 child-process design is not needed in the app.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: A (rusqlite, bundled), recorded in a new ADR 0003 (Q-11).
 
 ### D-5. How do "SQL is read-only for everyone" and "the index is derived" hold with SQL arriving from the web view?
 
@@ -259,7 +259,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   5. **Limits.** `timeout_ms` and `max_rows` as in M1 §12.3; results also capped by bytes (1 MB for query blocks, matching M1 §12.3).
   6. **Integers above 2^53** (ADR 0002 MUSTs). Rust returns an error `db.integer_out_of_range` for any result value outside ±(2^53 − 1), instead of a silently rounded number. The index schema never stores such values (offsets, sizes, mtimes), so only hand-written query blocks can hit it, and they get a clear error. Alternative: return such values as strings (Q-6).
   7. **Derived.** Nothing new is stored in the index. If the file is missing, corrupt or the wrong version, core rebuilds it (M1 §14); Rust deletes and recreates it only on core's explicit `db_reset_index` call, which is confined to the reserved index paths.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: B for M1; C later.
 
 ### D-6. Atomic writes, the change module and export writes on the Rust side
 
@@ -273,7 +273,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   4. **Windows path hardening, applied on every OS for new names** (write targets, rename targets, `mkdirp`): reject `:` (alternate data streams), a trailing `.` or space in any segment, reserved device names with or without an extension (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, case-insensitive; the superscript-digit variants are to verify), and characters Windows forbids (`<>"|?*`, control characters). On Windows the same check applies to every path. On macOS and Linux, an existing file with such a name can still be listed, read and renamed away, and core reports `file.unportable-name`. Reason: a world must stay readable when it moves between machines.
   5. **Export writes.** `export_grant(target)` runs a native folder picker and refuses a folder that does not exist, or that is the world root, inside it, or an ancestor of it (ADR 0002 MUSTs). Grants are stored per world in the app config directory. Writing an export uses `export_begin(target) → staging`, `export_write(staging, rel, bytes)`, `export_commit(staging)` (rename the staging folder into place, keep the old output until the rename succeeds) and `export_abort(staging)`. This is M1 §10.5 step 3 ("a failed export never leaves a half-written site"), confined to the granted folder.
   6. **Errors are typed** (D-11). `fs.not_found` is the only error core treats as "missing"; everything else surfaces as a write failure (M1 §14 "Write failure").
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended.
 
 ### D-7. Watcher
 
@@ -287,7 +287,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   4. **Paths** are world-relative POSIX; any path with a dot-segment (`.purana/`, `.obsidian/`, temp files) is dropped; paths outside the root are dropped (spike `watch.rs`, `relative`).
   5. **No meaning in the watcher.** Self-write suppression stays in core by content hash (M1 §7.3). Rust does not debounce away events; it may coalesce identical consecutive events for the same path within one batch.
   6. **Burst test.** 200 files written in under a second are each reported at least once within 3 s (spike plan, Review Focus 5), on all three OSes.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended.
 
 ### D-8. IPC transport and payload limits
 
@@ -301,7 +301,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   4. **`randomBytes`** in the worker's `Platform` calls `crypto.getRandomValues` in chunks of at most 65 536 bytes (ADR 0002 MUSTs).
   5. **`FileStore.list` order** is defined in the contract as **UTF-16 code-unit order**, which is what JavaScript's default sort produces. Rust sorts by comparing `encode_utf16()` sequences. UTF-8 byte order differs for names with characters outside the Basic Multilingual Plane (ADR 0002 MUSTs). The shared contract suite gets a test with such a name. (Q-5.)
   6. **One queue per database handle** in `adapter-host`, as in the spike; Rust also serialises per handle with a mutex.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended. Caps are initial values (Q-2); list order is UTF-16 (Q-5).
 
 ### D-9. `packages/adapter-node` and its Electron-only child-process path
 
@@ -310,7 +310,7 @@ Every decision lists options, a recommendation and its approval state. None is a
   - **B. Keep `adapter-node` for the CLI, MCP, tests and bench; remove the Electron path.** Drop `ELECTRON_RUN_AS_NODE` from the `fork` environment and the Electron wording from the comment. Keep `execPath: process.execPath` (plain Node) and the kill-on-timeout child design from ADR 0001.
   - **C. Retire `adapter-node`.** Trade-off: the CLI and MCP need Node adapters (side spec §4, "decided by the maintainer").
 - **Choice (recommended): B.** It is a small, separate change with its own test run (the ADR 0001 checks still pass in plain Node). Core's import lint gains `@tauri-apps/*` next to Node built-ins and Electron, so core can never import Tauri.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended.
 
 ### D-10. Repo and crate layout
 
@@ -345,7 +345,7 @@ packages/adapter-host/       pure TS: FileStore, Watcher, Database over a Transp
   - Command wrappers contain no logic: parse arguments, call `shell-api`, map the result. The test-only commands (D-15) live behind a Cargo feature in `purana-desktop`.
   - `packages/adapter-host` replaces the spike's `web/src/adapter-host/`. It depends on `@purana/core` types and its own generated bindings, not on `@tauri-apps/api`; only `apps/desktop/web` imports `@tauri-apps/api`.
   - The root `pnpm test` does not build Rust. `pnpm desktop:check` (new) runs the Rust checks for contributors who have Rust.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: A, layered, under `apps/desktop/` (Q-7).
 
 ### D-11. The TypeScript/Rust contract: generated bindings, typed errors, parity check
 
@@ -357,7 +357,7 @@ packages/adapter-host/       pure TS: FileStore, Watcher, Database over a Transp
   - Generated file: `packages/adapter-host/src/generated/shell.ts`, committed.
   - **Parity check in CI:** regenerate, then `git diff --exit-code`. A second test asserts that the command table, the `build.rs` command list and the capability permissions name exactly the same commands.
   - **Typed error codes.** `ShellError` serialises as `{ code, … }` with stable dotted strings in the style of M1 §14's problem codes: `fs.not_found`, `fs.outside_world`, `fs.unportable_name`, `fs.reserved_path`, `world.none_open`, `world.root_refused`, `db.writer_busy`, `db.denied`, `db.query_timeout`, `db.integer_out_of_range`, `db.unknown_handle`, `ipc.payload_too_large`, `export.not_granted`, `export.grant_refused`, `io.other`. `adapter-host` maps codes to core's error types (`FileNotFoundError`, `QueryTimeoutError`) by code, never by message text. Messages never contain absolute paths outside the world.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: B, with `ts-rs` (Q-8).
 
 ### D-12. Deterministic checks for the Rust side
 
@@ -391,7 +391,7 @@ packages/adapter-host/       pure TS: FileStore, Watcher, Database over a Transp
   4. **Capability and CSP config test** (a Rust integration test that parses `tauri.conf.json` and `capabilities/*.json`): only `allow-<own command>` and the two event permissions; no forbidden prefix from D-2; each capability names exactly one window; no `remote`; `withGlobalTauri == false`; `dragDropEnabled == false`; CSP contains every directive in D-2 and no `unsafe-eval` and no `unsafe-inline` in `script-src`; `dangerousDisableAssetCspModification` absent; the release config enables no test capability.
   5. **proptest for confinement:** for arbitrary segment lists (including `..`, `.`, empty, NUL, `\`, `:`, device names, trailing dots and spaces, Unicode look-alikes, percent-encoding), `resolve` either errors or returns a path whose canonical form is under the root; on Unix, for random trees with symlinks (inside, outside, chains, loops, dangling), no successful read or write touches a file outside the root. The adversarial cases from ADR 0002 ("Other findings") become fixed regression tests.
   6. **`cargo fmt --check`**, **`cargo clippy --workspace --all-targets --all-features -- -D warnings`**, and `cargo test` (or `cargo nextest run`) for every crate.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended.
 
 ### D-13. Memory: what M1 promises after the failed gate
 
@@ -407,7 +407,7 @@ The facts (ADR 0002, "Results: macOS"): the spike **failed** the idle-memory gat
   3. **Measure Windows (private working set) and Linux (PSS)** with the `spike-shell` workflow or its successor, once the repo has a CI remote.
   4. **Set the budget** per OS at the re-measured idle median plus headroom (Q-2), for the 10 000-entry synthetic world, and run it as a scheduled CI job that fails above budget plus 10 %. Until step 4, a **provisional macOS idle ceiling of 251 MB** applies: the worst measured launch, a "do not get worse" bar derived from measured values, not a target.
   - The release notes for M1 state the macOS idle figure plainly, measured not projected.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: C. Budget = re-measured idle median + 15 %, blocking releases only (Q-2).
 
 ### D-14. End-to-end testing: what replaces M1 §15.4 "Playwright (Electron)"
 
@@ -422,8 +422,9 @@ The constraint: Playwright cannot drive a Tauri window. The official `tauri-driv
   2. **Real Rust, headless, all three OSes:** the spike's method (side spec §7, "Testing the shell"). A test build starts, runs the shared `FileStore`, `Watcher` and `Database` contract suites inside the worker against the real commands, writes a JSON result and exits non-zero on failure (Linux under `xvfb`). This proved itself in the spike (14/14).
   3. **Real-app smoke tests on Linux and Windows CI** with WebdriverIO and `tauri-driver`: launch, open a synthetic world, create an entry, edit and save, rename with link rewrite, undo, export with the confirmation dialog, and check that navigation to an external URL is blocked.
   4. **macOS:** a written manual checklist for each release candidate (the same smoke flows plus CJK IME input and right-to-left text, M1 §17), with screenshots attached to the release PR as evidence.
+  5. **macOS embedded WebDriver evaluation** (Q-3): a time-boxed trial in M1 of a third-party embedded WebDriver on macOS, compiled only into a test build behind a Cargo feature (D-15) and never into a release build. If it proves reliable, the macOS smoke tests move from the manual checklist into CI.
   - Why B: it uses only tools that are verified to work today; it covers the risky part (the Rust surface) on all three OSes automatically; it does not put a WebDriver server into anything near a release build. A (embedded driver on macOS) can be added later without changing B (Q-3).
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: B, plus the macOS driver evaluation (item 5, Q-3).
 
 ### D-15. Spike-only and test-only code in production builds
 
@@ -431,7 +432,7 @@ The constraint: Playwright cannot drive a Tauri window. The official `tauri-driv
 - **Choice (recommended): B.**
   - The spike's `spike_exit`, `spike_report`, `spike_reset_temp_world`, `spike_config` and the `PURANA_SPIKE_WORLD` variable are not carried over (ADR 0002 MUSTs). Their test equivalents live behind a Cargo feature (`contract-run`), are registered only when that feature is on, and are granted by a capability file that only the test config (`tauri.test.conf.json`, merged with `--config`) enables.
   - CI builds the release app without features and checks that the generated ACL and the binary's command table contain no test command.
-- **Agreed by:** pending (Jethro).
+- **Agreed by:** Jethro, 2026-12-03: as recommended.
 
 ---
 
@@ -507,6 +508,7 @@ The two wording changes take effect when this spec is approved; the documents th
   - G-4: authorizer denial tests on read-write, read-only and in-memory handles; a second writer is refused; `.purana/index.sqlite` is refused by every file command and by the asset scheme.
   - G-5: atomic write under injected failure at every step (create, write, fsync, rename) leaves either the old or the new file and no temp file the shell did not create; symlink-swap and hard-link tests; proptest.
   - G-6: the 14 tests in §6.3.
+  - Drag and drop (D-2 item 8): a test that the web view never receives a dropped absolute path (the drop reaches the UI only as an import id and file names); dropped files land in `.purana/imports/<id>/` and reach the world only through a journalled change-API change; a dropped folder, an oversize file and a disallowed type are each refused.
   - G-8: the measurement job (D-13) with idle and peak numbers per OS.
   - G-9: Playwright flows in Chromium and WebKit with axe; Linux and Windows smoke tests; macOS checklist.
   - Leak coverage: this spec adds no new way for content to leave the world. The canary leak suite (M1 §15.3) runs unchanged against exports written through the Rust staging commands, and against the "View as player" render backed by the in-memory projected database.
@@ -522,18 +524,18 @@ The two wording changes take effect when this spec is approved; the documents th
 
 | # | Question | Who answers | Status |
 |---|---|---|---|
-| Q-1 | Accept the core-in-web-view trust model (D-1 A: the web view is one trust zone, the Rust surface is the boundary), or require a separate hidden core web view (D-1 B) before M1 ships? | Jethro | open |
-| Q-2 | Memory budget (D-13): headroom above the re-measured median, whether the budget blocks merges or only releases, and the provisional macOS ceiling of 251 MB. Also the initial payload caps in D-8 (1 MiB chunks, 8 MiB JSON, 256 MiB per file). | Jethro | open |
-| Q-3 | Is a manual macOS checklist acceptable for M1 real-app coverage (D-14 B), or should an embedded WebDriver on macOS be evaluated now? | Jethro | open |
-| Q-4 | Adopt `cap-std` for openat-style resolution (D-3), subject to its licence passing cargo-deny and the contract suite passing on Windows? | Jethro | open |
-| Q-5 | `FileStore.list` order: UTF-16 code-unit order (D-8 item 5), or Unicode code-point order (equal to UTF-8 byte order) with a custom comparator in core? | Jethro | open |
-| Q-6 | Integers above 2^53 in query results: error (D-5 item 6) or return as strings? | Jethro | open |
-| Q-7 | Cargo workspace under `apps/desktop/` (D-10 A) or at the repo root? | Jethro | open |
-| Q-8 | Bindings generator: `ts-rs` (D-11 B) or `tauri-specta`? | Jethro | open |
-| Q-9 | Minimum OS versions: minimum WebKitGTK version (needs the Linux run; ADR 0002 "Not yet run"), minimum macOS version, Windows 10 support. | Jethro | open |
-| Q-10 | WebView2 distribution on Windows (bootstrapper, embedded offline installer, or fixed version), which changes installer size. | Jethro | open |
-| Q-11 | Record desktop SQLite as a new ADR 0003 (D-4) or as an amendment to ADR 0001? | Jethro | open |
-| Q-12 | Hard-linked files: warning problem only (D-6 item 3), or refuse to read them? | Jethro | open |
-| Q-13 | External links: is a native confirmation dialog for every external link acceptable UX (D-2 item 6)? | Jethro | open |
-| Q-14 | When will the Windows and Linux measurement runs happen (they need a CI remote; ADR 0002 "Not yet run"), and do they block M1 Plan 6 or only the memory budget? | Jethro | open |
-| Q-15 | Turn on drag-and-drop import in M1 (needs its own design), or keep it off (D-2 item 8)? | Jethro | open |
+| Q-1 | Accept the core-in-web-view trust model (D-1 A: the web view is one trust zone, the Rust surface is the boundary), or require a separate hidden core web view (D-1 B) before M1 ships? | Jethro | answered (Jethro, 2026-12-03): A: core in a Web Worker; B stays the upgrade path |
+| Q-2 | Memory budget (D-13): headroom above the re-measured median, whether the budget blocks merges or only releases, and the provisional macOS ceiling of 251 MB. Also the initial payload caps in D-8 (1 MiB chunks, 8 MiB JSON, 256 MiB per file). | Jethro | answered (Jethro, 2026-12-03): Budget = re-measured idle median + 15 %, blocks releases only; provisional macOS idle ceiling 251 MB; D-8 caps accepted as initial values |
+| Q-3 | Is a manual macOS checklist acceptable for M1 real-app coverage (D-14 B), or should an embedded WebDriver on macOS be evaluated now? | Jethro | answered (Jethro, 2026-12-03): B, plus a time-boxed macOS embedded WebDriver evaluation in M1 (D-14 item 5) |
+| Q-4 | Adopt `cap-std` for openat-style resolution (D-3), subject to its licence passing cargo-deny and the contract suite passing on Windows? | Jethro | answered (Jethro, 2026-12-03): Yes, if its licence passes cargo-deny and the contract suite passes on Windows; otherwise hardened no-follow opens |
+| Q-5 | `FileStore.list` order: UTF-16 code-unit order (D-8 item 5), or Unicode code-point order (equal to UTF-8 byte order) with a custom comparator in core? | Jethro | answered (Jethro, 2026-12-03): UTF-16 code-unit order |
+| Q-6 | Integers above 2^53 in query results: error (D-5 item 6) or return as strings? | Jethro | answered (Jethro, 2026-12-03): Error (`db.integer_out_of_range`) |
+| Q-7 | Cargo workspace under `apps/desktop/` (D-10 A) or at the repo root? | Jethro | answered (Jethro, 2026-12-03): Under `apps/desktop/` |
+| Q-8 | Bindings generator: `ts-rs` (D-11 B) or `tauri-specta`? | Jethro | answered (Jethro, 2026-12-03): `ts-rs` |
+| Q-9 | Minimum OS versions: minimum WebKitGTK version (needs the Linux run; ADR 0002 "Not yet run"), minimum macOS version, Windows 10 support. | Jethro | answered (Jethro, 2026-12-03): Provisional floors from Tauri 2's baseline (to verify): macOS 10.15+, Windows 10/11 with WebView2, WebKitGTK 4.1; confirmed after the platform runs |
+| Q-10 | WebView2 distribution on Windows (bootstrapper, embedded offline installer, or fixed version), which changes installer size. | Jethro | answered (Jethro, 2026-12-03): Download bootstrapper: WebView2 is downloaded only if it's missing |
+| Q-11 | Record desktop SQLite as a new ADR 0003 (D-4) or as an amendment to ADR 0001? | Jethro | answered (Jethro, 2026-12-03): New ADR 0003 |
+| Q-12 | Hard-linked files: warning problem only (D-6 item 3), or refuse to read them? | Jethro | answered (Jethro, 2026-12-03): Warning only |
+| Q-13 | External links: is a native confirmation dialog for every external link acceptable UX (D-2 item 6)? | Jethro | answered (Jethro, 2026-12-03): Yes, always confirm |
+| Q-14 | When will the Windows and Linux measurement runs happen (they need a CI remote; ADR 0002 "Not yet run"), and do they block M1 Plan 6 or only the memory budget? | Jethro | answered (Jethro, 2026-12-03): Run the Windows and Linux workflow now; results set the memory budget and Q-9 and don't block plan work |
+| Q-15 | Turn on drag-and-drop import in M1 (needs its own design), or keep it off (D-2 item 8)? | Jethro | answered (Jethro, 2026-12-03): Needed in M1, handled in Rust (D-2 item 8) |
