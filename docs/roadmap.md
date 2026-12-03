@@ -20,7 +20,7 @@ Principles that hold for every milestone:
 
 **Dependencies:** none.
 
-**Open questions:** settled in the M1 spec, except the desktop shell. The shell is Tauri 2 ([ADR 0002](decisions/0002-desktop-shell.md)), and the [Tauri desktop-shell spec](specs/2026-12-03-tauri-desktop-shell-design.md) replaces the M1 spec's Electron parts. The app's SQLite is rusqlite (bundled) in Rust (ADR 0003); `adapter-node` with `node:sqlite` stays for the CLI, MCP, tests and bench. Next: Windows and Linux measurement runs, then a first desktop-shell plan in `docs/plans/`.
+**Open questions:** Settled in the M1 spec. The desktop shell is settled separately: it is Tauri 2 ([ADR 0002](decisions/0002-desktop-shell.md)), and the [Tauri desktop-shell spec](specs/2026-12-03-tauri-desktop-shell-design.md) replaces the M1 spec's Electron parts. The app's SQLite is rusqlite (bundled) in Rust (ADR 0003); `adapter-node` with `node:sqlite` stays for the CLI, MCP, tests and bench. Next: the desktop-shell plan (the shell part of M1 Plan 6) in `docs/plans/`. Windows and Linux measurements run alongside it and set the memory budget (D-13).
 
 ---
 
@@ -126,5 +126,5 @@ Principles that hold for every milestone:
 ## Beyond 1.0 (each needs its own spec)
 
 - **Host mode:** the DM's app serves `project()` per player per request; players join with invite tokens; no central accounts. Stated limits: anything the DM shares directly (their folder or repo), plugins the DM installs, and cloud LLMs are outside Purana's protection.
-- **Mobile and browser builds** using Capacitor and browser adapters for core.
+- **Mobile and browser builds:** mobile moves to Tauri mobile targets, with its own spec for phone file access; browser builds use browser adapters for core.
 - More UI languages and export themes (community contributions).
