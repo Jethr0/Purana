@@ -3,6 +3,7 @@
 - **Date:** 2026-11-06
 - **Status:** Draft, awaiting review
 - **Scope:** Milestone 1 only. Later milestones are sketched in [the roadmap](../roadmap.md) and each gets its own spec.
+- **Desktop shell:** the shell is Tauri 2 ([ADR 0002](../decisions/0002-desktop-shell.md)). The Electron parts of this spec are superseded by [the Tauri desktop-shell spec](2026-12-03-tauri-desktop-shell-design.md) (its §2.2 lists them): §2.1, the `apps/desktop` row of §2.2, the SQLite selection and Watcher paragraphs of §2.3, the bundled CLI path in §12.1, §15.4, the Playwright/IME line in §17, and the Electron wording in §18.2 items 6 and 8. Where they disagree, the Tauri spec wins.
 
 All examples in this document use a made-up sample world, *The Shattered Coast*. None of it comes from a real campaign.
 
@@ -45,6 +46,8 @@ M1 delivers a usable, local-first worldbuilding wiki for one DM or writer on one
 ## 2. Architecture and packages
 
 ### 2.1 Process model
+
+> Superseded for the desktop shell by [the Tauri desktop-shell spec](2026-12-03-tauri-desktop-shell-design.md) (D-1, D-2). The Electron process model and security settings below no longer apply.
 
 ```
 ┌──────────────────────── Electron app ────────────────────────┐
