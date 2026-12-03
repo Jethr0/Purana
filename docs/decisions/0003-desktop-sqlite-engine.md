@@ -59,23 +59,23 @@ These are requirements for the shell's `index-db` crate; the spike had none of t
 
 The spike's `db.rs` tests mirror ADR 0001's checks, plus the spike's own handle-lifecycle tests. ADR 0001's `LIKE` check for 1–2 character CJK terms is not in them; `index-db` adds it. Re-run on 2026-12-03 with `cargo test db::` in `spikes/tauri-shell/src-tauri`: 16 passed, 0 failed.
 
-| # | Check (spike test) | macOS 26.6.2 arm64 | Windows | Linux |
+| # | Check (spike test) | macOS 26.6.2 arm64 | Windows (`windows-latest`) | Linux (Ubuntu 22.04) |
 | --- | --- | --- | --- | --- |
-| 1 | FTS5 `unicode61` and `trigram` (`fts5_unicode61_and_trigram`) | pass | not yet run | not yet run |
-| 2 | JSON1 (`json1`) | pass | not yet run | not yet run |
-| 3 | WAL on file databases (`readwrite_file_uses_wal`) | pass | not yet run | not yet run |
-| 4 | Read-only handle rejects writes (`readonly_rejects_writes`) | pass | not yet run | not yet run |
-| 5 | Runaway query interrupted, handle usable afterwards (`timeout_interrupts_runaway_query`) | pass | not yet run | not yet run |
-| 6 | `max_rows` caps results (`max_rows_caps_results`) | pass | not yet run | not yet run |
-| 7 | `run_many` is atomic, also inside an explicit transaction (two tests) | pass | not yet run | not yet run |
-| 8 | Rollback discards (`rollback_discards`) | pass | not yet run | not yet run |
-| 9 | Value mapping round-trips (`value_mapping_round_trips`) | pass | not yet run | not yet run |
-| 10 | Close during a query returns promptly, never hangs (two tests) | pass | not yet run | not yet run |
-| 11 | Timeout starts only after the handle's lock is held (`timeout_does_not_start_while_waiting_for_the_lock`) | pass | not yet run | not yet run |
-| 12 | Handles, unknown handles, open without a world, close all (three tests) | pass | not yet run | not yet run |
+| 1 | FTS5 `unicode61` and `trigram` (`fts5_unicode61_and_trigram`) | pass | pass | pass |
+| 2 | JSON1 (`json1`) | pass | pass | pass |
+| 3 | WAL on file databases (`readwrite_file_uses_wal`) | pass | pass | pass |
+| 4 | Read-only handle rejects writes (`readonly_rejects_writes`) | pass | pass | pass |
+| 5 | Runaway query interrupted, handle usable afterwards (`timeout_interrupts_runaway_query`) | pass | pass | pass |
+| 6 | `max_rows` caps results (`max_rows_caps_results`) | pass | pass | pass |
+| 7 | `run_many` is atomic, also inside an explicit transaction (two tests) | pass | pass | pass |
+| 8 | Rollback discards (`rollback_discards`) | pass | pass | pass |
+| 9 | Value mapping round-trips (`value_mapping_round_trips`) | pass | pass | pass |
+| 10 | Close during a query returns promptly, never hangs (two tests) | pass | pass | pass |
+| 11 | Timeout starts only after the handle's lock is held (`timeout_does_not_start_while_waiting_for_the_lock`) | pass | pass | pass |
+| 12 | Handles, unknown handles, open without a world, close all (three tests) | pass | pass | pass |
 | 13 | Authorizer and handle rules above | not built yet | not built yet | not built yet |
 
-Windows and Linux results come from the `spike-shell` workflow (`.github/workflows/spike-shell.yml`, which runs `cargo test` on all three OSes) and later from the shell's own CI. Check 13 is added with the `index-db` crate. This record is updated with each OS's results when they exist.
+Windows and Linux results come from the `spike-shell` workflow (`.github/workflows/spike-shell.yml`), run 47051115942 on 2026-12-03 against `develop`: `cargo test` passed all 16 `db::` tests on GitHub's `windows-latest` and `ubuntu-22.04` runners (and on its macOS runner). Check 13 is added with the `index-db` crate, and this table is updated then.
 
 ## Consequences
 
