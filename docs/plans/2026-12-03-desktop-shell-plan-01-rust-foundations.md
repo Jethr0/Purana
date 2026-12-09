@@ -2,7 +2,7 @@
 
 > Steps use checkbox (`- [ ]`) syntax for tracking.
 
-- **Status:** Draft for approval. No code is written before the maintainer approves this plan.
+- **Status:** Approved by Jethro (PR #9 merged 2026-12-09); open points answered 2026-12-09 (see "Decisions" at the end).
 
 **Goal:** A Cargo workspace under `apps/desktop` with the deterministic Rust checks switched on, and a confined, atomic file layer (`world-fs`) proven by tests. Neither needs a running Tauri app. The TypeScript workspace keeps installing and testing without a Rust toolchain.
 

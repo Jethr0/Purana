@@ -2,7 +2,7 @@
 
 > Steps use checkbox (`- [ ]`) syntax for tracking.
 
-- **Status:** Draft for approval. No code is written before the maintainer approves this plan.
+- **Status:** Approved by Jethro (PR #9 merged 2026-12-09); open points answered 2026-12-09 (see "Decisions" at the end).
 - **Depends on:** Part A of [plan 1](2026-12-03-desktop-shell-plan-01-rust-foundations.md) (Tasks 1 to 5: the workspace, the lints, `disallowed-methods`, `cargo-deny`, CI), the Windows probe in Plan 1 Task 6 and the licence check in Plan 1 Task 8 Step 1 (`reset_index` uses `cap-std`). It does not need the rest of Part B (`world-fs`): `index-db` does not use that crate.
 - **Also depends on:** [ADR 0003](../decisions/0003-desktop-sqlite-engine.md), which is merged, and the D-9 adapter-node change, which is done. The engine pin in Task 1 is recorded against ADR 0003. ADR 0003 does not yet record the open-race risk; Task 1 Step 7 adds it.
 
