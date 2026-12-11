@@ -63,11 +63,11 @@ Principles that hold for every milestone:
 - Which LLM providers are supported, how keys are stored, and the consent/warning flow (the audience includes people who dislike AI; nothing is on by default).
 - Event visibility and how the decisions log handles player-visible vs DM-only choices.
 - Semantic search (search by meaning, not only words), if it belongs here at all:
-  - where the vectors live (`.purana/index.sqlite` is the only file the desktop app may open, so a separate file needs a spec change);
-  - which local model is used, its memory cost in the web view (ADR 0002), its licence (AGPL-compatible, pure JavaScript or WebAssembly) and its quality on CJK text;
-  - whether a cloud model is offered at all (M1 allows no networking besides local MCP; it would need a new Rust command, consent and nothing on by default);
-  - how each viewer gets its own projected vectors, so DM-only text never reaches a players-only search;
-  - whether results merge into the MCP `search` tool or come from a new tool (either changes the tool interface's version);
+  - where the vectors live: a table in `.purana/index.sqlite`, or a separate file, which the desktop spec's fixed database open targets (D-5) do not allow today;
+  - which local model is used: its memory cost in the web view (ADR 0002), its download or installer size, the licence of both the runtime (AGPL-compatible; pure JavaScript or WebAssembly, or a Rust crate under `apps/desktop` that passes `cargo deny`) and the weights, and its quality on CJK text;
+  - whether a cloud model is offered at all: M1 allows no networking besides local MCP, so it would need a Rust command and a CSP change, and it follows the LLM consent flow above;
+  - how each viewer gets its own projected vectors, so DM-only text never reaches a players-only search, and whether the static export gets semantic search;
+  - whether results merge into the MCP `search` tool (M1 §12.3) or come from a new tool, and whether vectors join the public SQL views, which are a versioned interface (M1 §6.2);
   - how quality is measured on a synthetic world.
 
 ---
