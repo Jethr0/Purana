@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Run with: node --test scripts/check-allow-locations.node-test.mjs
+// The file name does not match the pattern vitest collects, so `pnpm test` does not run it.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-allow-locations.mjs');
+const made = [];
+after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+const CLIPPY = `# SPDX-License-Identifier: AGPL-3.0-or-later
+allow-unwrap-in-tests = true
+disallowed-methods = [
+  { path = "std::fs::write", reason = "writes go through change.rs [see D-12]" },
+  { path = "std::fs::read", reason = "reads go through read.rs" },
+  { path = "std::fs::canonicalize", reason = "scope.rs only" },
+  { path = "std::fs::symlink_metadata", reason = "open.rs only" },
+  { path = "std::fs::File::open", reason = "read.rs only" },
+  { path = "std::fs::OpenOptions::open", reason = "open.rs only" },
+  { path = "cap_std::fs::Dir::write", reason = "change.rs only" },
+  { path = "cap_std::fs::Dir::remove_file", reason = "change.rs and open.rs" },
+  { path = "cap_std::fs::Dir::open_ambient_dir", reason = "scope.rs only" },
+  { path = "cap_std::ambient_authority", reason = "scope.rs only" },
+  { path = "rusqlite::Connection::open_with_flags", reason = "open.rs only" },
+  { path = "rusqlite::Connection::open", reason = "open.rs only" },
+]
+`;
+const ALLOW = '#[allow(clippy::disallowed_methods, reason = "placeholder")]';
+const WS_LINTS = `[workspace.lints.rust]
+unsafe_code = "forbid"
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+`;
+const CRATE = '[package]\nname = "x"\n[lints]\nworkspace = true\n';
+
+// Builds a temp repo from { relative path: content }. apps/desktop/clippy.toml is added unless given.
+function tree(files) {
+  const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
+  made.push(root);
+  const all = { 'apps/desktop/clippy.toml': CLIPPY, ...files };
+  for (const [rel, content] of Object.entries(all)) {
+    const p = join(root, rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, content);
+  }
+  return root;
+}
+const run = (root) => spawnSync(process.execPath, [SCRIPT, root], { encoding: 'utf8' });
+const rs = (rel, content) => ({ [`apps/desktop/crates/world-fs/${rel}`]: content });
+const ok = (files) => {
+  const r = run(tree(files));
+  assert.equal(r.status, 0, r.stderr);
+};
+const fails = (files, ...mentions) => {
+  const r = run(tree(files));
+  assert.equal(r.status, 1, `expected exit 1, got ${r.status}\n${r.stdout}${r.stderr}`);
+  for (const m of mentions) assert.ok(r.stderr.includes(m), `stderr should mention ${m}:\n${r.stderr}`);
+};
+const scopeFn = (name, body, attr = ALLOW) =>
+  rs('src/scope.rs', `// SPDX-License-Identifier: AGPL-3.0-or-later\n${attr}\nfn ${name}() {\n${body}\n}\n`);
+
+describe('repo shape', () => {
+  it('passes a repo with no apps/desktop', () => {
+    const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
+    made.push(root);
+    assert.equal(run(root).status, 0);
+  });
+  it('needs a root argument', () => {
+    assert.equal(spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' }).status, 2);
+  });
+});
+
+describe('module-level allows', () => {
+  it('permits change.rs and read.rs', () => {
+    ok({
+      ...rs('src/change.rs', '#![allow(clippy::disallowed_methods)]\nfn a() {}\n'),
+      ...rs('src/read.rs', '#![allow(clippy::disallowed_methods)]\nfn b() {}\n'),
+    });
+  });
+  it('refuses the same attribute in another file and names it', () => {
+    fails(rs('src/other.rs', '#![allow(clippy::disallowed_methods)]\n'), 'other.rs');
+    fails(rs('src/other.rs', `${ALLOW}\nfn f() {}\n`), 'other.rs');
+  });
+  it('refuses an item-level allow in change.rs (module-level only)', () => {
+    fails(rs('src/change.rs', `${ALLOW}\nfn f() {}\n`), 'change.rs');
+  });
+  it('refuses expect anywhere else', () => {
+    fails(rs('src/other.rs', '#[expect(clippy::disallowed_methods, reason = "x")]\nfn f() {}\n'), 'other.rs');
+  });
+  it('refuses clippy::style, clippy::all and unsafe_code anywhere, including change.rs', () => {
+    fails(rs('src/other.rs', '#[allow(clippy::style)]\nfn f() {}\n'), 'other.rs');
+    fails(rs('src/other.rs', '#![allow(clippy::all)]\n'), 'other.rs');
+    fails(rs('src/other.rs', '#[allow(unsafe_code)]\nfn f() {}\n'), 'other.rs');
+    fails(rs('src/change.rs', '#![allow(unsafe_code)]\n'), 'change.rs');
+    fails(rs('src/other.rs', '#[allow( clippy :: all , dead_code )]\nfn f() {}\n'), 'other.rs');
+  });
+  it('refuses cfg_attr allows outside test code', () => {
+    fails(rs('src/other.rs', '#[cfg_attr(test, allow(clippy::disallowed_methods))]\nfn f() {}\n'), 'other.rs');
+  });
+  it('does not read an allow that sits in a comment or string', () => {
+    ok(rs('src/other.rs', '// #[allow(clippy::all)]\nfn f() { let _ = "#[allow(unsafe_code)]"; }\n'));
+  });
+});
+
+describe('test code', () => {
+  const inTests = '#[cfg(test)]\nmod tests {\n    #![allow(clippy::disallowed_methods)]\n    #[allow(clippy::disallowed_methods)]\n    fn t() { let _ = "}"; }\n}\n';
+  it('permits an allow inside a #[cfg(test)] module', () => {
+    ok(rs('src/other.rs', inTests));
+    ok(rs('src/other.rs', '#[cfg(test)]\n#[allow(clippy::disallowed_methods)]\nfn helper() {}\n'));
+  });
+  it('permits an allow under a tests/ folder', () => {
+    ok(rs('tests/x.rs', '#![allow(clippy::disallowed_methods)]\nfn t() {}\n'));
+  });
+  it('refuses the same allow after the closing brace of the test module', () => {
+    fails(rs('src/other.rs', `${inTests}\n#[allow(clippy::disallowed_methods)]\nfn late() {}\n`), 'other.rs:');
+  });
+  it('still refuses allow(unsafe_code) and clippy::all in test code', () => {
+    fails(rs('src/other.rs', '#[cfg(test)]\nmod tests {\n#[allow(unsafe_code)]\nfn t() {}\n}\n'), 'unsafe_code');
+    fails(rs('tests/x.rs', '#![allow(clippy::all)]\n'), 'clippy::all');
+  });
+});
+
+describe('item-level allows in scope.rs', () => {
+  it('permits a reasoned allow on open_ambient_dir that makes only permitted calls', () => {
+    ok(scopeFn('open_ambient_dir', 'let _ = cap_std::fs::Dir::open_ambient_dir(p, cap_std::ambient_authority());\nlet _ = std::fs::canonicalize(p);'));
+  });
+  it('permits canonical_dir', () => {
+    ok(scopeFn('canonical_dir', 'let _ = std::fs::canonicalize(p);'));
+  });
+  it('refuses a module-level allow', () => {
+    fails(rs('src/scope.rs', '#![allow(clippy::disallowed_methods)]\nfn open_ambient_dir() {}\n'), 'scope.rs', 'module-level');
+  });
+  it('refuses an allow without a reason', () => {
+    fails(scopeFn('open_ambient_dir', '', '#[allow(clippy::disallowed_methods)]'), 'reason');
+    fails(scopeFn('open_ambient_dir', '', '#[allow(clippy::disallowed_methods, reason = "")]'), 'reason');
+  });
+  it('refuses the allow on any other function', () => {
+    fails(scopeFn('sneaky', 'let _ = std::fs::write(p, b);'), 'scope.rs', 'sneaky');
+  });
+  it('refuses the allow on a non-function item', () => {
+    fails(rs('src/scope.rs', `${ALLOW}\nimpl X {\nfn open_ambient_dir() {}\n}\n`), 'not a named function');
+  });
+  it('refuses a disallowed call in the body and names it', () => {
+    fails(scopeFn('open_ambient_dir', 'let _ = std::fs::write(p, b);'), 'std::fs::write');
+    fails(scopeFn('open_ambient_dir', 'let _ = cap_std::fs::Dir::write(d, p, b);'), 'cap_std::fs::Dir::write');
+  });
+  it('sees a call through a use import by its last two segments', () => {
+    fails(
+      rs('src/scope.rs', `use std::fs;\nuse cap_std::fs::Dir;\n${ALLOW}\nfn open_ambient_dir() {\n    let _ = fs::write(p, b);\n}\n`),
+      'std::fs::write',
+    );
+    fails(scopeFn('open_ambient_dir', 'let _ = Dir::write(d, p, b);'), 'Dir::write');
+    fails(scopeFn('open_ambient_dir', 'let _ = ambient_authority();\nlet _ = rusqlite::Connection::open(p);'), 'Connection::open');
+    // a similar name is not the same call
+    ok(scopeFn('open_ambient_dir', 'let _ = MyDir::write_all(d);'));
+  });
+  it('does not check the body of a function that has no allow', () => {
+    ok(rs('src/scope.rs', `fn plain() { std::fs::write(p, b); }\n${ALLOW}\nfn open_ambient_dir() {}\n`));
+  });
+  it('fails closed when the call set cannot be read from clippy.toml', () => {
+    fails({ ...scopeFn('open_ambient_dir', ''), 'apps/desktop/clippy.toml': '# empty\n' }, 'clippy.toml');
+  });
+});
+
+describe('item-level allows in open.rs', () => {
+  const open = (name, body, attr = ALLOW) => ({
+    'apps/desktop/crates/index-db/src/open.rs': `${attr}\nfn ${name}() {\n${body}\n}\n`,
+  });
+  it('permits the table functions with their calls', () => {
+    ok(open('open_file_handle', 'let _ = Connection::open_with_flags(p, f);\nlet _ = std::fs::symlink_metadata(p);'));
+    ok(open('check_index_files', 'let _ = std::fs::symlink_metadata(p);'));
+    ok(open('open_memory_handle', ''));
+    ok(open('reset_files', 'let _ = Dir::remove_file(d, "x");'));
+  });
+  it('refuses a module-level allow', () => {
+    fails({ 'apps/desktop/crates/index-db/src/open.rs': '#![allow(clippy::disallowed_methods)]\n' }, 'open.rs', 'module-level');
+  });
+  it('refuses std::fs::write in open_file_handle', () => {
+    fails(open('open_file_handle', 'let _ = std::fs::write(p, b);'), 'std::fs::write');
+  });
+  it('refuses a function outside the table', () => {
+    fails(open('open_anything', ''), 'open_anything');
+  });
+});
+
+describe('brace matching ignores comments, strings and chars', () => {
+  const call = 'std::fs::write(p, b);';
+  it('finds a call after a closing brace in a string, char, comment or raw string', () => {
+    for (const lead of ['let _ = "}";', "let _ = '}';", '// }', '/* } */', 'let _ = r#"}"#;', 'let _ = b"}";', 'let _ = "\\"}";', "let _ = '\\'';\nlet _ = '}';"])
+      fails(scopeFn('open_ambient_dir', `${lead}\n${call}`), 'std::fs::write');
+  });
+  it('is not extended by an opening brace in a string, char, comment or raw string', () => {
+    for (const lead of ['let _ = "{";', "let _ = '{';", '// {', '/* { */', 'let _ = r#"{"#;', '/* /* { */ { */'])
+      ok(rs('src/scope.rs', `${ALLOW}\nfn open_ambient_dir() {\n${lead}\n}\nfn other() { ${call} }\n`));
+  });
+  it('ignores a disallowed path that appears only in a comment or string', () => {
+    ok(scopeFn('open_ambient_dir', '// std::fs::write\nlet _ = "std::fs::write";\n/* std::fs::read */'));
+  });
+  it('does not treat a lifetime as a char literal', () => {
+    fails(
+      rs('src/scope.rs', `${ALLOW}\nfn open_ambient_dir<'a>(x: &'a str) -> &'a str {\n let _ = "}";\n ${call}\n x\n}\n`),
+      'std::fs::write',
+    );
+  });
+});
+
+describe('Cargo.toml', () => {
+  it('permits crates that inherit and a workspace table at deny or forbid', () => {
+    ok({ 'apps/desktop/Cargo.toml': `[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}`, 'apps/desktop/crates/a/Cargo.toml': CRATE });
+  });
+  it('refuses a crate with its own [lints.clippy] table', () => {
+    fails({ 'apps/desktop/crates/a/Cargo.toml': '[package]\nname = "a"\n[lints.clippy]\nall = "allow"\n' }, 'crates/a/Cargo.toml');
+  });
+  it('refuses a crate that does not inherit the workspace lints', () => {
+    fails({ 'apps/desktop/crates/a/Cargo.toml': '[package]\nname = "a"\n' }, 'crates/a/Cargo.toml');
+  });
+  it('refuses workspace lints set below deny, and unsafe_code below forbid', () => {
+    for (const body of [
+      '[workspace.lints.clippy]\nall = "warn"\n',
+      '[workspace.lints.clippy]\nstyle = { level = "allow", priority = -1 }\n',
+      '[workspace.lints.clippy]\ndisallowed_methods = "allow"\n',
+      '[workspace.lints.clippy.all]\nlevel = "warn"\n',
+      '[workspace.lints.rust]\nunsafe_code = "deny"\n',
+      '[workspace]\nlints.rust.unsafe_code = "allow"\n',
+    ])
+      fails({ 'apps/desktop/Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
+  });
+});
+
+describe('other config', () => {
+  it('refuses a second clippy.toml, also .clippy.toml', () => {
+    fails({ 'apps/desktop/crates/a/clippy.toml': '# x\n' }, 'crates/a/clippy.toml');
+    fails({ 'apps/desktop/crates/a/.clippy.toml': '# x\n' }, '.clippy.toml');
+    fails({ 'apps/desktop/.clippy.toml': '# x\n' }, '.clippy.toml');
+    fails({ 'clippy.toml': '# x\n' }, 'clippy.toml');
+  });
+  it('refuses lint flags in .cargo config, and passes a harmless one', () => {
+    for (const body of ['[build]\nrustflags = ["-Aclippy::all"]\n', '[build]\nrustflags = ["-A", "unsafe_code"]\n', '[alias]\nc = "clippy -- --allow clippy::style"\n', '[build]\nrustflags = ["--cap-lints", "allow"]\n', '[build]\nrustflags = ["-Dwarnings", "-Wclippy::all"]\n']) {
+      fails({ 'apps/desktop/.cargo/config.toml': body }, '.cargo/config.toml');
+      fails({ '.cargo/config': body }, '.cargo/config');
+    }
+    ok({ 'apps/desktop/.cargo/config.toml': '[alias]\nfix = "fix --allow-dirty"\n[build]\njobs = 4\n' });
+  });
+  it('refuses CLIPPY_CONF_DIR and CLIPPY_ARGS in workflows and Rust check scripts', () => {
+    fails({ '.github/workflows/desktop-rust.yml': 'env:\n  CLIPPY_CONF_DIR: /tmp/x\n' }, 'desktop-rust.yml');
+    fails({ '.github/workflows/desktop-rust.yml': 'env:\n  CLIPPY_ARGS: -A all\n' }, 'desktop-rust.yml');
+    fails({ 'scripts/desktop-check.mjs': "process.env.CLIPPY_CONF_DIR = 'x';\n" }, 'scripts/desktop-check.mjs');
+    fails({ '.github/workflows/desktop-rust.yml': 'env:\n  RUSTFLAGS: -A clippy::all\n' }, 'RUSTFLAGS');
+    ok({ '.github/workflows/desktop-rust.yml': 'env:\n  RUSTFLAGS: -D warnings\n', 'scripts/other.mjs': 'CLIPPY_CONF_DIR\n' });
+  });
+});
