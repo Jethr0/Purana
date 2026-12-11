@@ -62,6 +62,13 @@ Principles that hold for every milestone:
 - Proposal format (diff granularity, conflict handling when the target changed since the proposal was made).
 - Which LLM providers are supported, how keys are stored, and the consent/warning flow (the audience includes people who dislike AI; nothing is on by default).
 - Event visibility and how the decisions log handles player-visible vs DM-only choices.
+- Semantic search (search by meaning, not only words), if it belongs here at all:
+  - where the vectors live (`.purana/index.sqlite` is the only file the desktop app may open, so a separate file needs a spec change);
+  - which local model is used, its memory cost in the web view (ADR 0002), its licence (AGPL-compatible, pure JavaScript or WebAssembly) and its quality on CJK text;
+  - whether a cloud model is offered at all (M1 allows no networking besides local MCP; it would need a new Rust command, consent and nothing on by default);
+  - how each viewer gets its own projected vectors, so DM-only text never reaches a players-only search;
+  - whether results merge into the MCP `search` tool or come from a new tool (either changes the tool interface's version);
+  - how quality is measured on a synthetic world.
 
 ---
 
