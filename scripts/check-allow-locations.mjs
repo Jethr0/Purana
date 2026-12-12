@@ -5,8 +5,11 @@
 // Fails (exit 1) if anything weakens or bypasses the desktop shell's lint rules (spec D-12 item 2):
 // an allow/expect of `clippy::disallowed_methods`, `clippy::style`, `clippy::all` or `unsafe_code`
 // outside its permitted places, a Cargo.toml that lowers those lints or does not inherit the
-// workspace table, a second clippy.toml, lint flags in `.cargo/config*`, or CLIPPY_CONF_DIR and
-// CLIPPY_ARGS in workflows and the Rust check scripts. A repo without `apps/desktop` passes.
+// workspace table, a second clippy.toml, any `.cargo/config*` file, or lint-changing environment
+// variables and flags (RUSTFLAGS, CLIPPY_CONF_DIR, CLIPPY_ARGS, wrappers, aliases) in workflows
+// and the Rust check scripts. It also refuses constructs that could pull exempt code into a
+// library: `#[path]`, `include!`, `include_str!`, `include_bytes!` in non-test code, and a
+// `path` or `build` under `tests/` in a Cargo.toml. A repo without `apps/desktop` passes.
 //
 // Known limit of the call-set check: it matches the paths in `apps/desktop/clippy.toml` as text in
 // the masked body of a permitted function (comments, strings and chars blanked). It sees the full
@@ -60,8 +63,12 @@ const ITEM_LEVEL_FILES = {
 const BARE_NAMES = new Set(['ambient_authority']);
 
 const TEST_FOLDER = /^(?:crates\/[^/]+|src-tauri)\/tests\//;
-const WEAKENED_LINTS = /\b(clippy\s*::\s*(?:disallowed_methods|style|all)|unsafe_code)\b/g;
-const SKIP_DIRS = new Set(['target', 'node_modules', '.git', 'gen']);
+const WEAKENED_LINTS = /\b(clippy\s*::\s*(?:disallowed_methods?|style|all|restriction)|unsafe_code|warnings|renamed_and_removed_lints|unknown_lints)\b/g;
+// Only build output is skipped under apps/desktop (a `gen` or `target` folder elsewhere is source).
+const SKIPPED_PATHS = new Set([`${DESKTOP}/target`, `${DESKTOP}/src-tauri/gen`]);
+const WEAKENED_TOKEN = /(?<![\w])(?:clippy\s*::\s*(?:disallowed_methods?|style|all)|disallowed_methods?|unsafe_code)(?![\w])/g;
+const BAD_ENV = ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_ALIAS_', 'CARGO_BUILD_RUSTC_WRAPPER', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CLIPPY_CONF_DIR', 'CLIPPY_ARGS'];
+const LINT_FLAGS = /(?:^|[\s'"])-[AW](?=[\s'"a-z])|--allow\b|--cap-lints|--force-warn|--warn\b/;
 const TEXT_EXTENSIONS = /\.(?:sh|mjs|js|cjs|ps1|cmd|bat|yml|yaml|toml|json)$/;
 
 // ---------------------------------------------------------------------------------------------
@@ -199,14 +206,44 @@ function itemEnd(masked, p) {
   return masked.length;
 }
 
-// Ranges of test-only code: a brace-matched item under `#[cfg(test)]`, or the whole file for
-// `#![cfg(test)]`.
+// Index of the `{` of the innermost block that encloses `idx`, or -1 at file level.
+function enclosingBlock(masked, idx) {
+  const stack = [];
+  for (let k = 0; k < idx; k++) {
+    if (masked[k] === '{') stack.push(k);
+    else if (masked[k] === '}') stack.pop();
+  }
+  return stack.length ? stack[stack.length - 1] : -1;
+}
+
+// True when only whitespace and other inner attributes come before `idx`.
+function atFileTop(masked, idx) {
+  let p = 0;
+  for (;;) {
+    while (/\s/.test(masked[p] ?? '')) p++;
+    const m = /^#\s*!\s*\[/.exec(masked.slice(p, idx));
+    if (!m) return p >= idx;
+    const close = matchClose(masked, p + m[0].length - 1);
+    if (close === -1) return false;
+    p = close + 1;
+  }
+}
+
+// Ranges of test-only code: a brace-matched item under `#[cfg(test)]`; for `#![cfg(test)]` the
+// enclosing braces, or the whole file only when the attribute sits at the top before any item.
 function testRanges(masked, attrs) {
   const ranges = [];
   for (const a of attrs) {
     if (!/^#\s*!?\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$/.test(masked.slice(a.start, a.end))) continue;
-    if (a.inner) ranges.push([0, masked.length]);
-    else ranges.push([a.end, itemEnd(masked, skipAttributes(masked, a.end))]);
+    if (a.inner) {
+      const open = enclosingBlock(masked, a.start);
+      if (open === -1) {
+        if (atFileTop(masked, a.start)) ranges.push([0, masked.length]);
+      } else {
+        const close = matchClose(masked, open);
+        ranges.push([open, close === -1 ? masked.length : close + 1]);
+      }
+    } else ranges.push([a.end, itemEnd(masked, skipAttributes(masked, a.end))]);
   }
   return ranges;
 }
@@ -323,11 +360,21 @@ const levelOf = (value) => {
 // Position of `lints` in a key path (`lints` or `workspace.lints`), or -1.
 const lintsIndex = (path) => path.findIndex((p, k) => p === 'lints' && (k === 0 || path[k - 1] === 'workspace'));
 
+const LINT_MENTION = /disallowed_methods?|unsafe_code/;
+const TESTS_PATH = /(?:^|["'\\/])tests[\\/]/;
+
 function checkManifest(text, file, out) {
   const { headers, entries } = parseToml(text);
   const isPackage = headers.some((h) => h.path.length === 1 && h.path[0] === 'package');
   let inherits = false;
+  const okLines = new Set();
   for (const e of entries) {
+    // A target or build path under tests/ would compile exempt files into the crate.
+    const key = e.path[e.path.length - 1];
+    const target = ['lib', 'bin', 'example', 'bench'].includes(e.path[0]) && key === 'path';
+    const build = e.path[0] === 'package' && key === 'build';
+    if ((target || build) && TESTS_PATH.test(e.value)) out.push(`${file}:${e.line}: \`${key}\` points under tests/ (${e.value})`);
+
     const i = lintsIndex(e.path);
     if (i === -1) continue;
     if (i === 0 && e.path[1] === 'workspace') {
@@ -335,6 +382,8 @@ function checkManifest(text, file, out) {
       continue;
     }
     if (i === 0) out.push(`${file}:${e.line}: crate defines its own [lints] table; use \`[lints] workspace = true\``);
+    if (e.path.length <= i + 2 && e.value.startsWith('{'))
+      out.push(`${file}:${e.line}: inline lints tables are not permitted; use dotted keys such as \`clippy.all = { level = "deny", priority = -1 }\``);
     const tool = e.path[i + 1];
     const name = e.path[i + 2];
     const level = e.path.length === i + 3 || e.path[i + 3] === 'level' ? levelOf(e.value) : null;
@@ -343,19 +392,26 @@ function checkManifest(text, file, out) {
     const needed = lint === 'unsafe_code' ? 'forbid' : 'deny';
     if (LEVELS.indexOf(level) < LEVELS.indexOf(needed))
       out.push(`${file}:${e.line}: lint \`${lint}\` is set to "${level}", below "${needed}"`);
+    else okLines.add(e.line);
   }
   for (const h of headers) {
     const i = lintsIndex(h.path);
     if (i === 0 && h.path.length > 1)
       out.push(`${file}:${h.line}: crate defines its own [lints] table; use \`[lints] workspace = true\``);
+    okLines.add(h.line);
   }
+  // Any other mention of these lint names (an inline table, a metadata key, a misspelling) fails closed.
+  text.split('\n').forEach((raw, n) => {
+    if (LINT_MENTION.test(stripTomlComment(raw)) && !okLines.has(n + 1))
+      out.push(`${file}:${n + 1}: lint name outside a \`[workspace.lints.*]\` key at deny or forbid`);
+  });
   if (isPackage && !inherits) out.push(`${file}:1: crate does not inherit the workspace lints (\`[lints] workspace = true\`)`);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Walking
 
-function walk(dir, visit) {
+function walk(dir, visit, skip = () => false) {
   let items;
   try {
     items = readdirSync(dir, { withFileTypes: true });
@@ -365,7 +421,7 @@ function walk(dir, visit) {
   for (const it of items) {
     const p = join(dir, it.name);
     if (it.isDirectory()) {
-      if (!SKIP_DIRS.has(it.name)) walk(p, visit);
+      if (!skip(p, it.name)) walk(p, visit, skip);
     } else if (it.isFile()) visit(p);
   }
 }
@@ -380,6 +436,23 @@ function checkRust(text, rel, relDesktop, clippyPaths, out) {
   const underTestsFolder = TEST_FOLDER.test(relDesktop);
   const moduleLevelOk = MODULE_LEVEL_FILES.includes(relDesktop) || CONFIG_STORE_MODULE_FILES.includes(relDesktop);
   const itemLevel = ITEM_LEVEL_FILES[relDesktop];
+
+  const exempt = (idx) => underTestsFolder || inTest(idx);
+
+  // Constructs that could pull exempt text into library code are refused outright.
+  for (const a of attrs) {
+    if (exempt(a.start)) continue;
+    if (/\bpath\s*=/.test(masked.slice(a.start, a.end)))
+      out.push(`${rel}:${lineOf(text, a.start)}: a \`path\` attribute is not permitted in non-test code (it can pull in files that are exempt from the lint rules)`);
+  }
+  for (const m of masked.matchAll(/(?<![\w])include(?:_str|_bytes)?\s*!/g))
+    if (!exempt(m.index)) out.push(`${rel}:${lineOf(text, m.index)}: \`${m[0].replace(/\s+/g, '')}\` is not permitted in non-test code`);
+
+  // Lint names used as bare tokens outside an attribute (a macro could build an allow from them).
+  for (const m of masked.matchAll(WEAKENED_TOKEN)) {
+    if (exempt(m.index) || attrs.some((a) => m.index >= a.start && m.index < a.end)) continue;
+    out.push(`${rel}:${lineOf(text, m.index)}: lint name \`${m[0].replace(/\s+/g, '')}\` outside an attribute (a macro could build an allow from it)`);
+  }
 
   for (const a of attrs) {
     const maskedAttr = masked.slice(a.start, a.end);
@@ -434,22 +507,17 @@ function checkRust(text, rel, relDesktop, clippyPaths, out) {
   }
 }
 
-function checkCargoConfig(text, rel, out) {
-  text.split('\n').forEach((raw, n) => {
-    const line = stripTomlComment(raw);
-    const where = `${rel}:${n + 1}`;
-    if (/(^|[\s"',[=])(?:-A|--allow(?![-\w])|--cap-lints)/.test(line)) out.push(`${where}: lint-allowing flag in cargo config`);
-    else if (/rustflags/i.test(line) && /clippy|unsafe_code/.test(line)) out.push(`${where}: rustflags name a clippy or unsafe_code lint`);
-    if (/CLIPPY_CONF_DIR|CLIPPY_ARGS/.test(line)) out.push(`${where}: CLIPPY_CONF_DIR or CLIPPY_ARGS is not permitted`);
-  });
-}
-
-function checkEnvVars(text, rel, out, withRustflags) {
-  text.split('\n').forEach((line, n) => {
-    if (/CLIPPY_CONF_DIR|CLIPPY_ARGS/.test(line)) out.push(`${rel}:${n + 1}: CLIPPY_CONF_DIR or CLIPPY_ARGS is not permitted`);
-    else if (withRustflags && /RUSTFLAGS/.test(line) && /(?:^|[\s"'=:])(?:-A|--allow(?![-\w])|--cap-lints)/.test(line))
-      out.push(`${rel}:${n + 1}: RUSTFLAGS must not allow lints`);
-  });
+// Scans the whole text (so any layout, YAML block scalars included) for variables that change
+// lints or the compiler, and, when `flags` is set, for lint flags in a file that mentions clippy.
+function checkEnvText(text, rel, out, flags) {
+  for (const name of BAD_ENV) {
+    const at = text.indexOf(name);
+    if (at !== -1) out.push(`${rel}:${lineOf(text, at)}: \`${name}\` is not permitted (it changes lints or the compiler)`);
+  }
+  if (flags && /clippy/i.test(text)) {
+    const m = LINT_FLAGS.exec(text);
+    if (m) out.push(`${rel}:${lineOf(text, m.index)}: lint flag \`${m[0].trim()}\` next to clippy is not permitted`);
+  }
 }
 
 // Returns a list of violation strings (empty when the tree is clean).
@@ -458,39 +526,47 @@ export function checkAllowLocations(root) {
   const desktop = join(root, DESKTOP);
   const relRoot = (p) => posix(relative(root, p));
 
-  // Root-level clippy configs and .cargo folder.
+  // No second clippy config at the root, and no cargo config anywhere (we need none).
   for (const name of ['clippy.toml', '.clippy.toml'])
     if (existsSync(join(root, name))) out.push(`${name}: a second clippy config is not permitted (only ${DESKTOP}/clippy.toml)`);
-  for (const name of ['config', 'config.toml']) {
-    const p = join(root, '.cargo', name);
-    if (existsSync(p)) checkCargoConfig(readFileSync(p, 'utf8'), relRoot(p), out);
-  }
+  walk(
+    root,
+    (p) => {
+      const parts = relRoot(p).split('/');
+      const base = parts[parts.length - 1];
+      if ((base === 'config' || base === 'config.toml') && parts[parts.length - 2] === '.cargo')
+        out.push(`${parts.join('/')}:1: a .cargo config file is not permitted anywhere (Purana needs none)`);
+    },
+    (p, name) => name === '.git' || name === 'node_modules' || relRoot(p) === `${DESKTOP}/target`,
+  );
 
   // Workflows and the Rust check scripts.
   const wf = join(root, '.github', 'workflows');
-  if (existsSync(wf)) walk(wf, (p) => /\.ya?ml$/.test(p) && checkEnvVars(readFileSync(p, 'utf8'), relRoot(p), out, true));
+  if (existsSync(wf)) walk(wf, (p) => /\.ya?ml$/.test(p) && checkEnvText(readFileSync(p, 'utf8'), relRoot(p), out, true));
   const scripts = join(root, 'scripts');
   if (existsSync(scripts))
     for (const name of readdirSync(scripts))
-      if (/^desktop-.*\.(?:mjs|js|sh)$/.test(name)) checkEnvVars(readFileSync(join(scripts, name), 'utf8'), `scripts/${name}`, out, false);
+      if (/^desktop-.*\.(?:mjs|js|sh)$/.test(name)) checkEnvText(readFileSync(join(scripts, name), 'utf8'), `scripts/${name}`, out, true);
 
   if (!existsSync(desktop) || !statSync(desktop).isDirectory()) return out;
 
   const clippyFile = join(desktop, 'clippy.toml');
   const clippyPaths = existsSync(clippyFile) ? readDisallowedPaths(readFileSync(clippyFile, 'utf8')) : [];
 
-  walk(desktop, (p) => {
-    const rel = relRoot(p);
-    const relDesktop = posix(relative(desktop, p));
-    const base = p.split(sep).pop();
-    const inCargoDir = relDesktop.split('/').includes('.cargo');
-    if (base === 'clippy.toml' || base === '.clippy.toml') {
-      if (relDesktop !== 'clippy.toml') out.push(`${rel}:1: a second clippy config is not permitted (only ${DESKTOP}/clippy.toml)`);
-    } else if (base.endsWith('.rs')) checkRust(readFileSync(p, 'utf8'), rel, relDesktop, clippyPaths.length ? clippyPaths : null, out);
-    else if (base === 'Cargo.toml') checkManifest(readFileSync(p, 'utf8'), rel, out);
-    else if (inCargoDir && (base === 'config' || base === 'config.toml')) checkCargoConfig(readFileSync(p, 'utf8'), rel, out);
-    else if (TEXT_EXTENSIONS.test(base) && base !== 'clippy.toml') checkEnvVars(readFileSync(p, 'utf8'), rel, out, true);
-  });
+  walk(
+    desktop,
+    (p) => {
+      const rel = relRoot(p);
+      const relDesktop = posix(relative(desktop, p));
+      const base = p.split(sep).pop();
+      if (base === 'clippy.toml' || base === '.clippy.toml') {
+        if (relDesktop !== 'clippy.toml') out.push(`${rel}:1: a second clippy config is not permitted (only ${DESKTOP}/clippy.toml)`);
+      } else if (base.endsWith('.rs')) checkRust(readFileSync(p, 'utf8'), rel, relDesktop, clippyPaths.length ? clippyPaths : null, out);
+      else if (base === 'Cargo.toml') checkManifest(readFileSync(p, 'utf8'), rel, out);
+      else if (TEXT_EXTENSIONS.test(base)) checkEnvText(readFileSync(p, 'utf8'), rel, out, false);
+    },
+    (p) => SKIPPED_PATHS.has(relRoot(p)),
+  );
   return out;
 }
 

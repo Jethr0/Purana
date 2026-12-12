@@ -259,18 +259,98 @@ describe('other config', () => {
     fails({ 'apps/desktop/.clippy.toml': '# x\n' }, '.clippy.toml');
     fails({ 'clippy.toml': '# x\n' }, 'clippy.toml');
   });
-  it('refuses lint flags in .cargo config, and passes a harmless one', () => {
-    for (const body of ['[build]\nrustflags = ["-Aclippy::all"]\n', '[build]\nrustflags = ["-A", "unsafe_code"]\n', '[alias]\nc = "clippy -- --allow clippy::style"\n', '[build]\nrustflags = ["--cap-lints", "allow"]\n', '[build]\nrustflags = ["-Dwarnings", "-Wclippy::all"]\n']) {
+  it('refuses any .cargo/config or config.toml anywhere in the repo, even a harmless one', () => {
+    const harmless = '[build]\njobs = 4\n';
+    for (const rel of ['.cargo/config', '.cargo/config.toml', 'apps/desktop/.cargo/config.toml', 'apps/desktop/crates/a/.cargo/config', 'packages/core/.cargo/config.toml'])
+      fails({ [rel]: harmless }, rel);
+    for (const body of ['[build]\nrustflags = ["-Aclippy::all"]\n', '[alias]\nc = "clippy -- --allow clippy::style"\n'])
       fails({ 'apps/desktop/.cargo/config.toml': body }, '.cargo/config.toml');
-      fails({ '.cargo/config': body }, '.cargo/config');
-    }
-    ok({ 'apps/desktop/.cargo/config.toml': '[alias]\nfix = "fix --allow-dirty"\n[build]\njobs = 4\n' });
   });
   it('refuses CLIPPY_CONF_DIR and CLIPPY_ARGS in workflows and Rust check scripts', () => {
     fails({ '.github/workflows/desktop-rust.yml': 'env:\n  CLIPPY_CONF_DIR: /tmp/x\n' }, 'desktop-rust.yml');
     fails({ '.github/workflows/desktop-rust.yml': 'env:\n  CLIPPY_ARGS: -A all\n' }, 'desktop-rust.yml');
     fails({ 'scripts/desktop-check.mjs': "process.env.CLIPPY_CONF_DIR = 'x';\n" }, 'scripts/desktop-check.mjs');
     fails({ '.github/workflows/desktop-rust.yml': 'env:\n  RUSTFLAGS: -A clippy::all\n' }, 'RUSTFLAGS');
-    ok({ '.github/workflows/desktop-rust.yml': 'env:\n  RUSTFLAGS: -D warnings\n', 'scripts/other.mjs': 'CLIPPY_CONF_DIR\n' });
+    ok({ 'scripts/other.mjs': 'CLIPPY_CONF_DIR\n' });
+  });
+  it('refuses every lint-changing variable whatever the layout, including YAML block scalars', () => {
+    for (const name of ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_ALIAS_C', 'CARGO_BUILD_RUSTC_WRAPPER', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CLIPPY_CONF_DIR', 'CLIPPY_ARGS', 'CARGO_BUILD_RUSTFLAGS']) {
+      fails({ '.github/workflows/desktop-rust.yml': `jobs:\n  a:\n    steps:\n      - run: |\n          echo 1\n          export ${name}=x\n` }, 'is not permitted');
+      fails({ '.github/workflows/desktop-rust.yml': `env:\n  ? ${name}\n  : x\n` }, 'is not permitted');
+      fails({ 'scripts/desktop-check.mjs': `const e = { ${name}: 'x' };\n` }, 'desktop-check.mjs');
+    }
+  });
+  it('refuses lint flags in a workflow or Rust check script that mentions clippy', () => {
+    for (const flag of ['-A clippy::all', '--allow clippy::style', '--cap-lints allow', '--force-warn x', '-W clippy::all', '--warn clippy::all', '-Aclippy::all'])
+      fails({ '.github/workflows/desktop-rust.yml': `jobs:\n  a:\n    steps:\n      - run: |\n          cargo clippy -- ${flag}\n` }, 'desktop-rust.yml');
+    fails({ 'scripts/desktop-check.mjs': "run('cargo', ['clippy', '--', '-A', 'clippy::all']);\n" }, 'desktop-check.mjs');
+    ok({ '.github/workflows/desktop-rust.yml': 'jobs:\n  a:\n    steps:\n      - run: cargo clippy --workspace -- -D warnings\n' });
+  });
+});
+
+describe('bypass closing', () => {
+  const sneaky = '#![allow(clippy::disallowed_methods)]\nfn f() {}\n';
+  it('scans gen, target and node_modules folders outside apps/desktop/target and src-tauri/gen', () => {
+    for (const dir of ['gen', 'target', 'node_modules'])
+      fails(rs(`src/${dir}/evil.rs`, sneaky), `src/${dir}/evil.rs`);
+    ok({ 'apps/desktop/target/debug/x.rs': sneaky, 'apps/desktop/src-tauri/gen/x.rs': sneaky });
+  });
+  it('refuses #[path], include!, include_str! and include_bytes! in non-test Rust', () => {
+    for (const body of [
+      '#[path = "evil.txt"]\nmod m;\n',
+      '#[cfg_attr(unix, path = "evil.txt")]\nmod m;\n',
+      'include!("evil.txt");\n',
+      'const A: &str = include_str!("evil.txt");\n',
+      'const A: &[u8] = include_bytes!("../tests/x.rs");\n',
+      'fn f() { include ! ("x") }\n',
+    ])
+      fails(rs('src/other.rs', body), 'other.rs');
+    ok(rs('src/other.rs', '#[cfg(test)]\nmod t { include!("x"); }\n'));
+    ok(rs('tests/x.rs', 'const A: &str = include_str!("x.txt");\n'));
+    // a similar name is fine
+    ok(rs('src/other.rs', 'fn included() {}\nfn f() { included(); let _ = my_include!(1); }\n'));
+  });
+  it('refuses a lib, bin, example, bench or build path under tests/ in Cargo.toml', () => {
+    for (const extra of ['[lib]\npath = "tests/lib.rs"\n', '[[bin]]\nname = "x"\npath = "tests/main.rs"\n', '[[example]]\nname = "x"\npath = "./tests/e.rs"\n', '[[bench]]\nname = "x"\npath = "tests/b.rs"\n'])
+      fails({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}${extra}` }, 'crates/a/Cargo.toml');
+    fails({ 'apps/desktop/crates/a/Cargo.toml': '[package]\nname = "a"\nbuild = "tests/build.rs"\n[lints]\nworkspace = true\n' }, 'crates/a/Cargo.toml');
+    ok({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}[lib]\npath = "src/lib.rs"\n[[test]]\nname = "t"\npath = "tests/t.rs"\n` });
+  });
+  it('limits an inner #![cfg(test)] to its enclosing braces', () => {
+    fails(rs('src/other.rs', 'mod inner {\n    #![cfg(test)]\n}\n#![allow(clippy::disallowed_methods)]\nfn f() {}\n'), 'other.rs');
+    fails(rs('src/other.rs', 'fn first() {}\n#![cfg(test)]\n#[allow(clippy::disallowed_methods)]\nfn f() {}\n'), 'other.rs');
+    ok(rs('src/other.rs', '#![cfg(test)]\n#![allow(clippy::disallowed_methods)]\nfn f() {}\n'));
+    ok(rs('src/other.rs', '// c\n#![cfg(test)]\n#[allow(clippy::disallowed_methods)]\nfn f() {}\n'));
+    ok(rs('src/other.rs', 'mod inner {\n    #![cfg(test)]\n    #[allow(clippy::disallowed_methods)]\n    fn f() {}\n}\n'));
+  });
+  it('refuses lint names used as bare tokens outside an attribute', () => {
+    for (const body of [
+      'macro_rules! m { ($l:path) => { #[allow($l)] fn f() {} }; }\nm!(clippy::disallowed_methods);\n',
+      'macro_rules! m { ($l:ident) => { #[allow(clippy::$l)] fn f() {} }; }\nm!(unsafe_code);\n',
+      'm!(disallowed_methods);\n',
+      'm!(clippy :: style);\n',
+      'm!(clippy::all);\n',
+    ])
+      fails(rs('src/other.rs', body), 'other.rs');
+    ok(rs('src/other.rs', '#![forbid(unsafe_code)]\n#![deny(clippy::all)]\nfn f() { let s = "unsafe_code"; } // clippy::all\n'));
+    ok(rs('tests/x.rs', 'fn f() { m!(unsafe_code); }\n'));
+  });
+  it('refuses the old lint name, renamed_and_removed_lints, unknown_lints and warnings in an allow', () => {
+    for (const lint of ['clippy::disallowed_method', 'renamed_and_removed_lints', 'unknown_lints', 'warnings', 'clippy::restriction'])
+      fails(rs('src/other.rs', `#![allow(${lint})]\nfn f() {}\n`), 'other.rs');
+    fails(rs('src/change.rs', '#![allow(clippy::disallowed_method)]\n'), 'change.rs');
+    fails(rs('src/other.rs', '#[expect(warnings)]\nfn f() {}\n'), 'other.rs');
+  });
+  it('refuses inline lint tables and lint names outside workspace lints keys', () => {
+    for (const body of [
+      '[workspace.lints]\nclippy = { disallowed_methods = "allow" }\n',
+      '[workspace.lints]\nclippy = { all = "allow" }\nrust = { unsafe_code = "forbid" }\n',
+      '[workspace]\nlints = { clippy = { all = "allow" } }\n',
+      '[workspace.lints.clippy]\nall = { level = "deny", priority = -1 }\n[workspace.metadata]\nx = "disallowed_methods"\n',
+      '[workspace.lints]\nclippy = {\n  disallowed_methods = "allow",\n}\n',
+      '[workspace.lints.clippy]\ndisallowed_method = "allow"\n',
+    ])
+      fails({ 'apps/desktop/Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
+    ok({ 'apps/desktop/Cargo.toml': `[workspace]\n${WS_LINTS}[workspace.lints.clippy.disallowed_methods]\nlevel = "deny"\n` });
   });
 });
