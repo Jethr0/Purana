@@ -2,6 +2,8 @@
 //! Capability and CSP config test (spec D-12 item 4, D-2). Each rule is a function over parsed
 //! data, so the negative controls can run it on deliberately bad input.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Tests read their own crate files directly (spec D-12 item 2 allows test code under tests/).
+#![allow(clippy::disallowed_methods)]
 
 use serde_json::Value;
 use std::fs;
