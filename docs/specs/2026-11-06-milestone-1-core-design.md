@@ -4,6 +4,7 @@
 - **Status:** Draft, awaiting review
 - **Scope:** Milestone 1 only. Later milestones are sketched in [the roadmap](../roadmap.md) and each gets its own spec.
 - **Desktop shell:** the shell is Tauri 2 ([ADR 0002](../decisions/0002-desktop-shell.md)). The Electron parts of this spec are superseded by [the Tauri desktop-shell spec](2026-12-03-tauri-desktop-shell-design.md) (its §2.2 and §7 list them): §2.1, the `apps/desktop` row of §2.2, the "No native Node modules" paragraph of §2.2, the SQLite selection and Watcher choices of §2.3 for the desktop app, the bundled CLI path in §12.1, §15.4, the Playwright/IME line in §17, and the "without building Electron" wording in §18.2 item 6 and the §15.4 reference in item 8. Where they disagree, the Tauri spec wins.
+- **Core in Rust:** [ADR 0004](../decisions/0004-core-in-rust.md) moves core into a Rust crate, `purana-core`, with the interface staying TypeScript and React; the CLI and MCP become Rust binaries. Sections it amends carry an "*Amended (ADR 0004, 2026-12-11)*" note: §2.2, §2.3, §8.2, §10.1, §12.1, §12.3, §15.1 and §18.2 item 2. The Rust core's details are in the Tauri desktop-shell spec, D-16. The world format, ids, visibility model, leak checklist, `date` shape (§5.3), index schema (§6.2) and MCP tools (§12.3) are unchanged.
 
 All examples in this document use a made-up sample world, *The Shattered Coast*. None of it comes from a real campaign.
 
@@ -73,23 +74,26 @@ Electron security settings are mandatory: `contextIsolation: true`, `sandbox: tr
 
 | Package | Contents | May import |
 |---|---|---|
-| `packages/core` | Domain model, markdown/frontmatter parsing, link resolution, index builder, change API, visibility, `project()`, generator engine, query runner, problem reporting. **Pure TypeScript: no Node, Electron or DOM imports.** | Pure-JS libraries only |
-| `packages/adapter-node` | Node implementations of the core adapter interfaces (§2.3). | `core`, Node built-ins |
-| `packages/ui` | React components: shell, editor, fields panel, article view, badges, generator panel, problems panel, export dialog. Article components are pure (no IPC) so `export` can render them to static HTML. | `core` types, React, TipTap |
-| `packages/export` | Static player site generator. Consumes only a `ProjectedWorld`. | `core`, `ui` (article components, server-side render) |
-| `packages/mcp` | MCP server library (read-only tools). | `core` |
-| `packages/cli` | Headless commands: `purana check`, `purana index`, `purana export`, `purana mcp`. Used by tests, CI and MCP clients. | `core`, `adapter-node`, `export`, `mcp` |
-| `apps/desktop` | Electron main, preload bridge, utility-process host, renderer bootstrap, packaging. | everything above |
+| `crates/core` (`purana-core`) | Domain model, markdown/frontmatter parsing, link resolution, index builder, change API, visibility, `project()`, generator engine, query runner, problem reporting. **Rust, no I/O of its own:** it reaches the outside only through its traits (§2.3). | `core-ports` (its traits); pure Rust crates that pass `cargo deny`; never `rusqlite` or `tauri` |
+| `crates/core-api` | `CoreApi`: commands, events, DTOs, error codes, the session; generates the TypeScript types (§18.2 item 2). | `purana-core`, `world-fs`, `index-db`, `watch` |
+| `packages/ui` | React components: shell, editor, fields panel, article view, badges, generator panel, problems panel, export dialog. Article components are pure (no IPC) so `export` can render them to static HTML. | generated `CoreApi` types, React, TipTap |
+| `packages/export` | Static player site generator. Consumes only a `ProjectedWorld`. How it runs with a Rust core is open (desktop-shell spec Q-16). | `ui` (article components), generated types |
+| `crates/mcp` | MCP server library (read-only tools). | `core-api` |
+| `crates/cli` | Headless `purana` binary: `check`, `index`, `export`, `mcp`. Used by tests, CI and MCP clients. | `core-api`, `mcp` |
+| `packages/core`, `packages/adapter-node`, `packages/cli` | The TypeScript core, its Node adapters and the Node CLI. **Temporary:** frozen at parity start, removed once the Rust core and CLI reach parity (desktop-shell spec D-9, D-16). | as before |
+| `apps/desktop` | Tauri app (`src-tauri`, a member of the root Cargo workspace) and the web view bootstrap. | `core-api`, `ui` |
+
+*Amended (ADR 0004, 2026-12-11): core, CLI and MCP became Rust crates; `core-api` is new; `packages/core`, `adapter-node` and `packages/cli` are temporary. The `apps/desktop` row was already superseded by the Tauri spec.*
 
 `packages/plugin-api` (MIT) is created in M4. M1 only reserves the name and keeps core's public types in a shape that can be re-exported there.
 
 Build: Vite for the renderer and the export site's client script; `tsc` project references for libraries. TypeScript `strict`. Supported desktop platforms: macOS, Windows, Linux.
 
-**No native Node modules in M1.** Everything must install and run without a C/C++ toolchain. This rules out `better-sqlite3`, `sharp` and native file watchers.
+**No native Node modules in M1.** The TypeScript workspace must install and run without a C/C++ or Rust toolchain. This rules out `better-sqlite3`, `sharp` and native file watchers. Native code lives only in the Rust crates.
 
 ### 2.3 Core adapter interfaces
 
-Core depends only on these interfaces. Each has an in-memory implementation in core's test utilities and a Node implementation in `adapter-node`.
+Core depends only on these interfaces. With core in Rust they are **Rust traits** in `core-ports`, used by `purana-core` (desktop-shell spec D-16 item 2): synchronous, each method returning `Result`; `list` returns a `Vec`; `Database` opens only the world's index or an in-memory database. Each has an in-memory implementation (the in-memory `Database` is the real SQLite engine against `:memory:`) and a real adapter in `world-fs`, `index-db` and `watch`. The TypeScript interfaces below describe the frozen TypeScript core and `adapter-node` until they are removed.
 
 ```ts
 interface FileStore {
@@ -131,7 +135,9 @@ interface ImageCodec { // used by export only
 
 **SQLite selection.** The Node `Database` adapter uses the built-in `node:sqlite` module as shipped in the Electron version we target. The first task of the M1 plan is a short spike that confirms it meets these acceptance criteria inside Electron's utility process and in plain Node: FTS5 (including the `trigram` tokenizer), JSON1, WAL mode, read-only connections, and a working query timeout (§12.3). If any criterion fails, the adapter uses the official SQLite WebAssembly build instead, with the same interface. Core does not change either way.
 
-**Watcher:** `chokidar` (pure JS). **Image codec:** WebAssembly codecs (e.g. the jSquash family), so export runs headless and in CI.
+**Watcher:** `chokidar` (pure JS) in `adapter-node`; `notify` in Rust (`watch`). **Image codec:** a Rust image crate (licence to verify with `cargo deny`) that re-encodes and drops all metadata, so export runs headless and in CI.
+
+*Amended (ADR 0004, 2026-12-11): the adapter interfaces became Rust traits with in-memory implementations; the jSquash WebAssembly `ImageCodec` became a Rust image crate.*
 
 ---
 
@@ -513,10 +519,14 @@ An entry has two modes, toggled per tab:
 
 The body round-trips through mdast:
 
-1. **Load:** parse the body with micromark/mdast (CommonMark + GFM + Purana/Obsidian extensions), keeping source positions. Each top-level block becomes a TipTap node carrying its `sourceRange` and the original source slice.
+1. **Load:** core parses the body and sends each top-level block's range (desktop-shell spec D-16 item 7). Each top-level block becomes a TipTap node carrying that `sourceRange` and the original source slice. The editor parses a block's contents with micromark/mdast (CommonMark + GFM + Purana/Obsidian extensions) only to render it.
 2. **Edit:** TipTap marks a block dirty only when its content actually changes. Undoing back to the original content makes it clean again (compared by serialised content).
 3. **Save:** for each top-level block, a clean block emits its original source slice byte for byte; a dirty block is serialised with remark-stringify using the documented house style (`-` bullets, `*` emphasis, `**` strong, ATX headings, fenced code with backticks). The whitespace between blocks is kept from the original. New blocks use one blank line as separator.
 4. **Write only on a real change:** if the produced file bytes equal the bytes on disk, nothing is written.
+
+**Block boundaries have one authority: core.** Core sends each block's range through `CoreApi` as UTF-16 offsets (converted in core from its parser's byte offsets). The editor never decides where a block starts or ends. On save it sends only the dirty blocks; core splices them in and keeps clean blocks and the whitespace between blocks byte for byte. Shared fixtures in `fixtures/parity/markdown/` cover block boundaries (visibility markers, callouts, raw nodes, CJK and non-BMP text), and both test suites read them.
+
+*Amended (ADR 0004, 2026-12-11): step 1 and the block-boundary rule: core, not the editor, decides top-level block boundaries.*
 
 Saving happens 1 second after typing stops, on blur, and on tab close.
 
@@ -627,15 +637,17 @@ Rules:
 
 ### 10.1 The one exit
 
-```ts
-function project(world: WorldSnapshot, viewer: Viewer, opts: ProjectOptions): ProjectedWorld | ProjectionError
+```rust
+pub fn project(world: &WorldSnapshot, viewer: &Viewer, opts: &ProjectOptions) -> Result<ProjectedWorld, ProjectionError>
 ```
 
-`project` is a **pure function** in core. It is the **only** path by which world content may leave the DM's view: the static export (M1), the "View as player…" preview (M1, convenience only), MCP players-only mode (M1), and host mode (later). No exporter, preview or server may read the world, the index or files directly. This is enforced by package boundaries: `export` and the MCP players mode accept only a `ProjectedWorld`, and a lint rule forbids `export` from importing index or file APIs.
+`project` is a **pure Rust function** in `purana-core`. It is the **only** path by which world content may leave the DM's view: the static export (M1), the "View as player…" preview (M1, convenience only), MCP players-only mode (M1), and host mode (later). No exporter, preview or server may read the world, the index or files directly. This is enforced by package boundaries: `export` and the MCP players mode accept only a `ProjectedWorld`, and a lint rule forbids `export` from importing index or file APIs.
 
 `WorldSnapshot` is the parsed world (settings, templates, entries with frontmatter, parsed bodies and visibility regions, asset metadata, link resolution). `ProjectedWorld` is a new, filtered world: entries, fields, body trees, links, backlinks, relations, tags, assets, search documents and a projected SQLite database, **built before any rendering**. Renderers never see hidden content, so they cannot leak it.
 
 `ProjectOptions` includes `allowUserImport` (default `false`) and the slug key (§10.4).
+
+*Amended (ADR 0004, 2026-12-11): `project` is a Rust function in `purana-core`; its rules and its place as the only exit are unchanged. The canary leak tests are rewritten in Rust with the same cases.*
 
 ### 10.2 Steps
 
@@ -835,7 +847,9 @@ A learn list produces new names that resemble its rows:
 
 - Off by default. Settings → "AI tools (MCP)" enables it and shows a ready-to-paste client config with the command `purana mcp --world "<path>" [--viewer <viewer>]` (the path to the bundled CLI is filled in).
 - Enabling it shows a **privacy warning**: "In DM mode, any AI tool you connect can read every secret in this world. If that tool uses a cloud model, your world's text is sent to that provider." The user must tick "I understand" to enable DM mode. Players-only mode shows a shorter notice.
-- The server uses stdio transport only. It runs headless (core + Node adapters). It reads `.purana/index.sqlite` read-only if present and current, otherwise builds its own in-memory index, and keeps it current with its own watcher. It never writes any file, including the index.
+- The server uses stdio transport only. It runs headless: the Rust `purana` binary (`crates/cli`, `crates/mcp`) on `purana-core`, with no Node at runtime. How the binary ships is open (desktop-shell spec Q-20). It reads `.purana/index.sqlite` read-only if present and current, otherwise builds its own in-memory index, and keeps it current with its own watcher. It never writes any file, including the index.
+
+*Amended (ADR 0004, 2026-12-11): the CLI path is the Rust binary, not the Node package. The privacy warning and modes are unchanged.*
 
 ### 12.2 Modes
 
@@ -853,7 +867,9 @@ A learn list produces new names that resemble its rows:
 | `query_sql` | `sql` | rows from the public views (§6.2) |
 | `roll_generator` | `key`, `count` (≤ 20), optional `seed` | results (DM mode only; rolling writes nothing) |
 
-`query_sql` runs on a read-only connection in a worker thread. It accepts a single `SELECT`/`WITH` statement over the public views only; the worker is terminated after **2 seconds**; results are capped at **1,000 rows** and 1 MB. In players-only mode it runs on the projected database.
+`query_sql` runs on a read-only connection. It accepts a single `SELECT`/`WITH` statement over the public views only; the query is stopped with `sqlite3_interrupt` after **2 seconds**; results are capped at **1,000 rows** and 1 MB. In players-only mode it runs on the projected database.
+
+*Amended (ADR 0004, 2026-12-11): `sqlite3_interrupt` after 2 s replaces the terminated worker thread. The tools and their limits are unchanged.*
 
 ---
 
@@ -898,10 +914,12 @@ Performance targets (on a 10,000-entry synthetic world, mid-range laptop): cold 
 
 ### 15.1 Headless core with fixture worlds
 
-- Core runs fully headless with in-memory `FileStore`, `Watcher`, `Database` (the same SQLite engine against `:memory:`) and `Platform` implementations.
+- Core runs fully headless in Rust (`cargo test`) with in-memory `FileStore`, `Watcher`, `Database` (the same SQLite engine against `:memory:`) and `Platform` implementations. Until `packages/core` is removed, its Vitest suite also runs, and a differential test checks that both cores build identical indexes (desktop-shell spec D-16 item 9).
 - A **seeded synthetic world generator** (test utility) produces worlds of any size with templates, entries in nested folders, links (including ambiguous and unresolved), relations, aliases, tags, nested visibility blocks, invalid files, duplicate ids and sync-conflict files. All content is synthetic.
 - Unit and integration tests cover: parsing, link resolution, index incremental updates (add/change/rename/delete/external edit), change API (atomicity, self-write suppression, conflict detection, journal rollback after simulated crashes at every step, undo/redo refusal rules), template migration, visibility normalisation, `project()`, generators (seeded output snapshots, cycle detection, learn lists), MCP tools.
-- Property-based tests (fast-check): `project()` output never contains a node whose audience excludes the viewer; undo after any sequence of transactions restores byte-identical files.
+- Property-based tests (proptest in Rust; fast-check for the TypeScript UI): `project()` output never contains a node whose audience excludes the viewer; undo after any sequence of transactions restores byte-identical files.
+
+*Amended (ADR 0004, 2026-12-11): headless tests run in Rust; the TypeScript tests are translated one to one, and the seeded generator is ported first with a byte-identical output test.*
 
 ### 15.2 Round-trip corpus
 
@@ -966,7 +984,8 @@ The UI in this spec is a **first version, expected to be redesigned**. A UI/UX r
 ### 18.2 Architecture rules that keep the UI replaceable
 
 1. **No logic in the UI.** Everything that decides anything (visibility, link resolution, migration, generation, conflict detection, projection) lives in core. `packages/ui` only displays state and sends commands over the typed core API. A full UI rewrite reuses core unchanged.
-2. **Typed UI–core contract.** The renderer talks to core only through one documented, versioned TypeScript interface (`CoreApi`: queries, commands, events). This is the boundary a redesign works against.
+2. **Typed UI–core contract.** The renderer talks to core only through one documented, versioned interface (`CoreApi`: queries, commands, events). `CoreApi` is defined in Rust (`crates/core-api`) and its TypeScript types are generated into `packages/ui/src/generated/core-api.ts`. It is carried over Tauri IPC. This is the boundary a redesign works against.
+   *Amended (ADR 0004, 2026-12-11): `CoreApi` is defined in Rust and generated for TypeScript, instead of being a hand-written TypeScript interface.*
 3. **Two layers inside `packages/ui`:**
    - *Behaviour:* hooks and state (e.g. `useEntry`, `useEffectiveVisibility`, `useGeneratorRoll`) with no markup or styling.
    - *Views:* React components that render behaviour output. Views can be replaced one by one without touching behaviour.

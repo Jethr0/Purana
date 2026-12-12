@@ -20,7 +20,7 @@ Principles that hold for every milestone:
 
 **Dependencies:** none.
 
-**Open questions:** Settled in the M1 spec. The desktop shell is settled separately: it is Tauri 2 ([ADR 0002](decisions/0002-desktop-shell.md)), and the [Tauri desktop-shell spec](specs/2026-12-03-tauri-desktop-shell-design.md) replaces the M1 spec's Electron parts. The app's SQLite is rusqlite (bundled) in Rust (ADR 0003); `adapter-node` with `node:sqlite` stays for the CLI, MCP, tests and bench. Next: the desktop-shell plan (the shell part of M1 Plan 6) in `docs/plans/`. Windows and Linux measurements run alongside it and set the memory budget (D-13).
+**Open questions:** Settled in the M1 spec. The desktop shell is settled separately: it is Tauri 2 ([ADR 0002](decisions/0002-desktop-shell.md)), and the [Tauri desktop-shell spec](specs/2026-12-03-tauri-desktop-shell-design.md) replaces the M1 spec's Electron parts. Core moves to Rust, with the interface staying TypeScript and React ([ADR 0004](decisions/0004-core-in-rust.md)); the CLI and MCP become Rust binaries. The app's SQLite is rusqlite (bundled) in Rust (ADR 0003); `adapter-node` with `node:sqlite` stays for the Node CLI, tests and bench until the Rust core and CLI reach parity. Next: the workspace move to the repo root, then the core-port plan (one task per module group, parity fixtures and the differential test first), with the shell plans alongside in `docs/plans/`. Benchmarks B1 to B5 confirm the move before `packages/core` is removed. Windows and Linux measurements set the memory budget (D-13).
 
 ---
 
@@ -64,7 +64,7 @@ Principles that hold for every milestone:
 - Event visibility and how the decisions log handles player-visible vs DM-only choices.
 - Semantic search (search by meaning, not only words), if it belongs here at all:
   - where the vectors live: a table in `.purana/index.sqlite`, or a separate file, which the desktop spec's fixed database open targets (D-5) do not allow today;
-  - which local model is used: its memory cost in the web view (ADR 0002), its download or installer size, the licence of both the runtime (AGPL-compatible; pure JavaScript or WebAssembly, or a Rust crate under `apps/desktop` that passes `cargo deny`) and the weights, and its quality on CJK text;
+  - which local model is used: its memory cost (in the web view, ADR 0002, or in the Rust process with core, ADR 0004), its download or installer size, the licence of both the runtime (AGPL-compatible; pure JavaScript or WebAssembly, or a Rust crate that passes `cargo deny`) and the weights, and its quality on CJK text;
   - whether a cloud model is offered at all: M1 allows no networking besides local MCP, so it would need a Rust command and a CSP change, and it follows the LLM consent flow above;
   - how each viewer gets its own projected vectors, so DM-only text never reaches a players-only search, and whether the static export gets semantic search;
   - whether results merge into the MCP `search` tool (M1 §12.3) or come from a new tool, and whether vectors join the public SQL views, which are a versioned interface (M1 §6.2);
@@ -87,6 +87,7 @@ Principles that hold for every milestone:
 - Sandbox technology and the exact capability list (read world, read projected world, propose changes, UI panels, network).
 - Plugin distribution: a curated index, plain git URLs, or both; update and signing policy.
 - Plugin API versioning and stability guarantees.
+- Plugin API over IPC: with core in Rust (ADR 0004), JavaScript plugins reach core through a capability-filtered subset of `CoreApi`; which commands, and how the TypeScript `@purana/plugin-api` wraps the generated types.
 - Licenses of Foundry pf2e packs are **unverified**, and OGL-era PF2e content is **pending** review. The spec must decide what (if anything) to include from each after a license check. Archives of Nethys must not be scraped.
 - Stat block schema per system and how system plugins extend templates.
 - How pack content is tagged for attribution in exports.
@@ -133,5 +134,5 @@ Principles that hold for every milestone:
 ## Beyond 1.0 (each needs its own spec)
 
 - **Host mode:** the DM's app serves `project()` per player per request; players join with invite tokens; no central accounts. Stated limits: anything the DM shares directly (their folder or repo), plugins the DM installs, and cloud LLMs are outside Purana's protection.
-- **Mobile and browser builds:** mobile moves to Tauri mobile targets, with its own spec for phone file access; browser builds use browser adapters for core.
+- **Mobile and browser builds:** mobile moves to Tauri mobile targets, with its own spec for phone file access; browser builds need core as WebAssembly or a server.
 - More UI languages and export themes (community contributions).
