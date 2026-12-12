@@ -24,6 +24,7 @@ disallowed-methods = [
   { path = "std::fs::OpenOptions::open", reason = "open.rs only" },
   { path = "cap_std::fs::Dir::write", reason = "change.rs only" },
   { path = "cap_std::fs::Dir::remove_file", reason = "change.rs and open.rs" },
+  { path = "cap_std::fs::Dir::rename", reason = "change.rs only" },
   { path = "cap_std::fs::Dir::open_ambient_dir", reason = "scope.rs only" },
   { path = "cap_std::ambient_authority", reason = "scope.rs only" },
   { path = "rusqlite::Connection::open_with_flags", reason = "open.rs only" },
@@ -113,6 +114,12 @@ describe('test code', () => {
     ok(rs('src/other.rs', inTests));
     ok(rs('src/other.rs', '#[cfg(test)]\n#[allow(clippy::disallowed_methods)]\nfn helper() {}\n'));
   });
+  it('permits the file-level unwrap, expect and panic allow under tests/', () => {
+    ok({
+      'apps/desktop/src-tauri/tests/config.rs': '#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]\nfn helper() { None::<u8>.unwrap(); }\n',
+      ...rs('tests/x.rs', '#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]\n'),
+    });
+  });
   it('permits an allow under a tests/ folder', () => {
     ok(rs('tests/x.rs', '#![allow(clippy::disallowed_methods)]\nfn t() {}\n'));
   });
@@ -159,6 +166,15 @@ describe('item-level allows in scope.rs', () => {
     // a similar name is not the same call
     ok(scopeFn('open_ambient_dir', 'let _ = MyDir::write_all(d);'));
   });
+  it('sees method-call syntax and names the method', () => {
+    fails(scopeFn('open_ambient_dir', 'let _ = dir.write(p, b);'), '.write(');
+    fails(scopeFn('open_ambient_dir', 'let _ = dir\n    .remove_file(p);'), '.remove_file(');
+    fails(scopeFn('open_ambient_dir', 'let _ = dir.write::<u8>(p, b);'), '.write(');
+    ok(scopeFn('canonical_dir', 'let _ = p.canonicalize();'));
+    ok(scopeFn('open_ambient_dir', 'let _ = p.canonicalize();'));
+    // a longer method name, or a method name only in a comment or string, is not a match
+    ok(scopeFn('open_ambient_dir', 'let _ = dir.write_all(b); // dir.write(x)\nlet _ = "dir.write(x)";'));
+  });
   it('does not check the body of a function that has no allow', () => {
     ok(rs('src/scope.rs', `fn plain() { std::fs::write(p, b); }\n${ALLOW}\nfn open_ambient_dir() {}\n`));
   });
@@ -176,6 +192,10 @@ describe('item-level allows in open.rs', () => {
     ok(open('check_index_files', 'let _ = std::fs::symlink_metadata(p);'));
     ok(open('open_memory_handle', ''));
     ok(open('reset_files', 'let _ = Dir::remove_file(d, "x");'));
+  });
+  it('permits dir.remove_file( and refuses dir.rename( in a permitted function', () => {
+    ok(open('reset_files', 'let _ = dir.remove_file("x");'));
+    fails(open('reset_files', 'let _ = dir.rename("a", &dir, "b");'), '.rename(');
   });
   it('refuses a module-level allow', () => {
     fails({ 'apps/desktop/crates/index-db/src/open.rs': '#![allow(clippy::disallowed_methods)]\n' }, 'open.rs', 'module-level');
