@@ -8,6 +8,25 @@ on:
       - 'scripts/check-allow-locations*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
+      - '**/.cargo/**'
+      - '**/clippy.toml'
+      - '**/.clippy.toml'
+      - '**/rust-toolchain*'
+      - 'package.json'
+      - 'eslint.config.js'
+  push:
+    branches: [develop]
+    paths:
+      - 'apps/desktop/**'
+      - 'scripts/check-allow-locations*'
+      - 'scripts/desktop-check.mjs'
+      - '.github/workflows/desktop-rust.yml'
+      - '**/.cargo/**'
+      - '**/clippy.toml'
+      - '**/.clippy.toml'
+      - '**/rust-toolchain*'
+      - 'package.json'
+      - 'eslint.config.js'
 
 jobs:
   rust:
@@ -42,10 +61,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: cargo-deny-${{ runner.os }}-v1
+          key: cargo-deny-${{ runner.os }}-0.22.0
       - name: Install cargo-deny
         if: runner.os == 'Linux' && steps.deny-cache.outputs.cache-hit != 'true'
-        run: cargo install cargo-deny --locked
+        run: cargo install cargo-deny --version 0.22.0 --locked
       - name: Allow-location script tests
         if: runner.os == 'Linux'
         working-directory: .
