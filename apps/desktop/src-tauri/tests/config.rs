@@ -36,9 +36,34 @@ fn forbidden_prefixes() -> &'static [&'static str] {
     ]
 }
 
-/// The command names listed in `build.rs`'s `.commands(&[...])` call.
-fn build_rs_commands() -> Vec<String> {
-    let text = read("build.rs");
+/// `src` with `//` and `/* */` comments blanked, so commented-out code is not read.
+fn strip_rust_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+        } else {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// The command names in `build.rs`'s `.commands(&[...])` call, ignoring commented-out code.
+fn commands_in(build_rs: &str) -> Vec<String> {
+    let text = strip_rust_comments(build_rs);
     let Some(start) = text.find(".commands(&[") else {
         return Vec::new();
     };
@@ -50,6 +75,10 @@ fn build_rs_commands() -> Vec<String> {
         .filter(|(i, _)| i % 2 == 1)
         .map(|(_, s)| s.to_string())
         .collect()
+}
+
+fn build_rs_commands() -> Vec<String> {
+    commands_in(&read("build.rs"))
 }
 
 fn permissions(cap: &Value) -> Vec<String> {
@@ -149,8 +178,10 @@ fn rule_drag_drop_disabled(conf: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Directives with names and sources lowercased (CSP names and keywords are case-insensitive).
 fn csp_directives(csp: &str) -> Vec<(String, Vec<String>)> {
-    csp.split(';')
+    csp.to_lowercase()
+        .split(';')
         .map(str::trim)
         .filter(|d| !d.is_empty())
         .map(|d| {
@@ -161,6 +192,8 @@ fn csp_directives(csp: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// The policy must hold exactly the spec D-2 item 3 directives with exactly those sources: no
+/// duplicate, no extra directive (`script-src-elem`, ...), no extra source (`*`, `https:`, ...).
 fn rule_csp_required(csp: &str) -> Result<(), String> {
     let required: &[(&str, &[&str])] = &[
         ("default-src", &["'self'"]),
@@ -178,28 +211,72 @@ fn rule_csp_required(csp: &str) -> Result<(), String> {
         ("form-action", &["'none'"]),
     ];
     let found = csp_directives(csp);
+    for (i, (name, _)) in found.iter().enumerate() {
+        if found[..i].iter().any(|(n, _)| n == name) {
+            return Err(format!("duplicate CSP directive {name}"));
+        }
+        if !required.iter().any(|(n, _)| n == name) {
+            return Err(format!("extra CSP directive {name}"));
+        }
+    }
     for (name, values) in required {
         let Some((_, got)) = found.iter().find(|(n, _)| n == name) else {
             return Err(format!("missing CSP directive {name}"));
         };
-        for v in *values {
-            if !got.iter().any(|g| g == v) {
-                return Err(format!("CSP {name} lacks {v}"));
-            }
+        let mut want: Vec<&str> = values.to_vec();
+        let mut have: Vec<&str> = got.iter().map(String::as_str).collect();
+        want.sort_unstable();
+        have.sort_unstable();
+        if want != have {
+            return Err(format!(
+                "CSP {name} sources are {have:?}, expected {want:?}"
+            ));
         }
     }
     Ok(())
 }
 
 fn rule_csp_no_unsafe(csp: &str) -> Result<(), String> {
-    if csp.contains("'unsafe-eval'") {
+    let lower = csp.to_lowercase();
+    if lower.contains("'unsafe-eval'") || lower.contains("'wasm-unsafe-eval'") {
         return Err("CSP has unsafe-eval".into());
     }
     for (name, values) in csp_directives(csp) {
-        if (name == "script-src" || name == "default-src")
+        if (name.starts_with("script-src") || name == "default-src")
             && values.iter().any(|v| v == "'unsafe-inline'")
         {
             return Err(format!("CSP {name} has unsafe-inline"));
+        }
+    }
+    Ok(())
+}
+
+/// `devCsp` must be absent or the same as `csp`.
+fn rule_dev_csp_same(conf: &Value) -> Result<(), String> {
+    match conf["app"]["security"].get("devCsp") {
+        None | Some(Value::Null) => Ok(()),
+        Some(dev) if dev == &conf["app"]["security"]["csp"] => Ok(()),
+        Some(_) => Err("devCsp differs from csp".into()),
+    }
+}
+
+/// The asset protocol must be absent or disabled.
+fn rule_asset_protocol_off(conf: &Value) -> Result<(), String> {
+    match conf["app"]["security"].get("assetProtocol") {
+        None | Some(Value::Null) => Ok(()),
+        Some(p) if p.get("enable").is_none_or(|e| e == &Value::Bool(false)) => Ok(()),
+        Some(_) => Err("assetProtocol is enabled".into()),
+    }
+}
+
+/// A window `url` must be absent or a relative (local) path: no scheme and no `//` host.
+fn rule_window_urls_local(conf: &Value) -> Result<(), String> {
+    for w in conf["app"]["windows"].as_array().ok_or("no windows")? {
+        let Some(url) = w.get("url") else { continue };
+        let u = url.as_str().ok_or("window url is not a string")?;
+        let has_scheme = u.split('/').next().is_some_and(|first| first.contains(':'));
+        if has_scheme || u.starts_with("//") || u.starts_with('\\') {
+            return Err(format!("window url is not local: {u}"));
         }
     }
     Ok(())
@@ -240,14 +317,21 @@ fn rule_no_test_capability(conf: &Value, caps: &[(String, Value)]) -> Result<(),
     Ok(())
 }
 
+/// The string `devtools` must not appear in any workspace Cargo.toml, in any form.
 fn rule_no_devtools(cargo_toml: &str) -> Result<(), String> {
-    for line in cargo_toml.lines() {
-        let l = line.trim_start();
-        if l.starts_with("tauri") && l.contains("devtools") {
-            return Err("tauri dependency lists the devtools feature".into());
-        }
+    if cargo_toml.to_lowercase().contains("devtools") {
+        return Err("a Cargo.toml mentions devtools".into());
     }
     Ok(())
+}
+
+fn workspace_manifests() -> Vec<PathBuf> {
+    let ws = root().join("..");
+    let mut files = vec![ws.join("Cargo.toml"), root().join("Cargo.toml")];
+    for e in fs::read_dir(ws.join("crates")).unwrap() {
+        files.push(e.unwrap().path().join("Cargo.toml"));
+    }
+    files
 }
 
 fn capabilities() -> Vec<(String, Value)> {
@@ -330,8 +414,17 @@ fn release_config_enables_no_test_capability() {
 }
 
 #[test]
-fn devtools_feature_is_off() {
-    rule_no_devtools(&read("Cargo.toml")).unwrap();
+fn devtools_is_not_mentioned_in_any_workspace_manifest() {
+    for m in workspace_manifests() {
+        rule_no_devtools(&fs::read_to_string(&m).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn dev_csp_asset_protocol_and_window_urls_are_safe() {
+    rule_dev_csp_same(&conf()).unwrap();
+    rule_asset_protocol_off(&conf()).unwrap();
+    rule_window_urls_local(&conf()).unwrap();
 }
 
 #[test]
@@ -379,6 +472,57 @@ fn the_rules_reject_deliberately_bad_input() {
     assert!(rule_csp_required("default-src 'self'").is_err());
     assert!(rule_csp_no_unsafe("script-src 'self' 'unsafe-eval'").is_err());
     assert!(rule_csp_no_unsafe("script-src 'self' 'unsafe-inline'").is_err());
+    // The reviewed bypasses: each must fail the rule that owns it.
+    let good = csp();
+    assert!(rule_csp_required(&good).is_ok());
+    assert!(
+        rule_csp_required(&good.to_uppercase()).is_ok(),
+        "directive names are case-insensitive"
+    );
+    let mixed = format!("Script-Src 'self' 'unsafe-inline'; {good}");
+    assert!(rule_csp_no_unsafe(&mixed).is_err());
+    assert!(rule_csp_required(&mixed).is_err(), "duplicate directive");
+    let elem = format!("{good}; script-src-elem 'unsafe-inline'");
+    assert!(rule_csp_no_unsafe(&elem).is_err());
+    assert!(rule_csp_required(&elem).is_err(), "extra directive");
+    assert!(rule_csp_required(&format!("{good}; script-src-attr 'self'")).is_err());
+    assert!(
+        rule_csp_no_unsafe(&good.replace("script-src 'self'", "script-src 'self' 'Unsafe-Eval'"))
+            .is_err()
+    );
+    assert!(rule_csp_required(&good.replace("connect-src ipc:", "connect-src * ipc:")).is_err());
+    assert!(
+        rule_csp_required(&good.replace("script-src 'self'", "script-src 'self' https: data:"))
+            .is_err()
+    );
+
+    let dev: Value =
+        serde_json::from_str(r#"{"app":{"security":{"csp":"a","devCsp":"b"}}}"#).unwrap();
+    assert!(rule_dev_csp_same(&dev).is_err());
+    let asset_on: Value = serde_json::from_str(
+        r#"{"app":{"security":{"assetProtocol":{"enable":true,"scope":["**"]}}}}"#,
+    )
+    .unwrap();
+    assert!(rule_asset_protocol_off(&asset_on).is_err());
+    for bad in [
+        r#"https://example.com"#,
+        "//example.com",
+        "tauri://localhost",
+        r#"\\host"#,
+    ] {
+        let w: Value = serde_json::json!({"app":{"windows":[{"label":"main","url":bad}]}});
+        assert!(rule_window_urls_local(&w).is_err(), "{bad}");
+    }
+    let ok_url: Value =
+        serde_json::json!({"app":{"windows":[{"label":"main","url":"index.html"}]}});
+    assert!(rule_window_urls_local(&ok_url).is_ok());
+
+    // Commented-out code in build.rs must not count as a command.
+    assert!(commands_in("// .commands(&[\"fs_list\"])\nfn main() { x.commands(&[]) }").is_empty());
+    assert_eq!(
+        commands_in("x.commands(&[\n // \"old\",\n \"fs_list\", /* \"gone\" */\n])"),
+        vec!["fs_list"]
+    );
     let asset: Value = serde_json::from_str(
         r#"{"app":{"security":{"dangerousDisableAssetCspModification":false}}}"#,
     )
@@ -394,5 +538,12 @@ fn the_rules_reject_deliberately_bad_input() {
         serde_json::from_str(r#"{"app":{"security":{"capabilities":["main"]}}}"#).unwrap();
     assert!(rule_no_test_capability(&release, &[("main".to_string(), test_perm)]).is_err());
 
-    assert!(rule_no_devtools(r#"tauri = { version = "2", features = ["devtools"] }"#).is_err());
+    for bad in [
+        r#"tauri = { version = "2", features = ["devtools"] }"#,
+        "[dependencies.tauri]\nversion = \"2\"\nfeatures = [\"devtools\"]\n",
+        "[dependencies.tauri]\nfeatures = [\n  \"x\",\n  \"devtools\",\n]\n",
+        "[features]\ndefault = [\"tauri/devtools\"]\n",
+    ] {
+        assert!(rule_no_devtools(bad).is_err(), "{bad}");
+    }
 }

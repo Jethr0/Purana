@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Rust dependencies must be AGPL-compatible. Mirrors the allowlist in scripts/check-licenses.mjs.
+# Rust dependencies must be AGPL-compatible. This is a stricter subset of the allowlist in
+# scripts/check-licenses.mjs (some licences allowed there are not allowed here), with the
+# additions listed below. Do not widen it without a maintainer decision.
 
 [graph]
 # Check the dependency graph of every desktop OS Purana targets, not only the host.
@@ -47,6 +49,9 @@ deny = [
     { crate = "tauri-plugin-process", reason = "No process control from the web view (D-2)." },
     # Only the app crate may depend on tauri (spec D-10).
     { crate = "tauri", wrappers = ["purana-desktop"], reason = "Only purana-desktop depends on tauri (D-10)." },
+    { crate = "tauri-runtime", wrappers = ["tauri", "tauri-runtime-wry"], reason = "Reached only through tauri (D-10)." },
+    { crate = "tauri-runtime-wry", wrappers = ["tauri"], reason = "Reached only through tauri (D-10)." },
+    { crate = "wry", wrappers = ["tauri-runtime-wry"], reason = "Reached only through tauri (D-10)." },
 ]
 
 [sources]
