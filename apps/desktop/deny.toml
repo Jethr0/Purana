@@ -58,8 +58,6 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # Fail on RustSec advisories and on yanked crates. An ignore entry needs a one-line reason,
 # the dependency path that brings it in and a review date (spec D-12 item 3).
 yanked = "deny"
-ignore = [
-    # RUSTSEC-2026-0594: cookie 0.18.2, reached through tauri -> tauri-runtime-wry/tauri-utils (cookie jar);
-    # no fixed release was available on 2026-12-03. Review by 2027-03-09.
-    # { id = "RUSTSEC-2026-0594", reason = "cookie 0.18.2 via tauri; not exploitable by the app (no cookie parsing of untrusted input); review 2027-03-09" },
-]
+# RUSTSEC-2026-0594 (cookie 0.18.2, via tauri) was fixed in cookie 0.18.3, which Cargo.lock now resolves,
+# so no ignore is needed. Add an entry here only with all three of: reason, dependency path, review date.
+ignore = []
