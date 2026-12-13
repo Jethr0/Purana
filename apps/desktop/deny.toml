@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Rust dependencies must be AGPL-compatible. This is a stricter subset of the allowlist in
+# scripts/check-licenses.mjs (some licences allowed there are not allowed here), with the
+# additions listed below. Do not widen it without a maintainer decision.
+
+[graph]
+# Check the dependency graph of every desktop OS Purana targets, not only the host.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "0BSD",
+    "CC0-1.0",
+    "MPL-2.0",
+    # Additions beyond scripts/check-licenses.mjs, each needed by Tauri's dependency tree:
+    "Unicode-3.0", # icu_*, zerovec, yoke, tinystr, litemap, writeable (via url/idna); unicode-ident (via proc-macro2)
+    "Zlib",        # foldhash (via dom_query in tauri-utils)
+]
+# The allowlist mirrors the npm one, so some entries may go unused here.
+unused-allowed-license = "allow"
+confidence-threshold = 0.9
+exceptions = [
+    # Linux build-time only (system-deps -> cfg-expr for the GTK -sys crates); the LLVM exception is permissive.
+    { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
+
+[licenses.private]
+# Our own crates (AGPL-3.0-or-later, publish = false) carry no registry licence and are not dependencies.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+deny = [
+    # The web view reaches disk, SQL, network and processes only through Purana's own commands (spec D-2).
+    { crate = "tauri-plugin-fs", reason = "No file-system plugin; world access is confined Rust code (D-2, D-3)." },
+    { crate = "tauri-plugin-shell", reason = "The shell starts no processes (D-2)." },
+    { crate = "tauri-plugin-sql", reason = "SQL goes only through index-db with its authorizer (D-5)." },
+    { crate = "tauri-plugin-http", reason = "The web view has no network access (D-2)." },
+    { crate = "tauri-plugin-process", reason = "No process control from the web view (D-2)." },
+    # Only the app crate may depend on tauri (spec D-10).
+    { crate = "tauri", wrappers = ["purana-desktop"], reason = "Only purana-desktop depends on tauri (D-10)." },
+    { crate = "tauri-runtime", wrappers = ["tauri", "tauri-runtime-wry"], reason = "Reached only through tauri (D-10)." },
+    { crate = "tauri-runtime-wry", wrappers = ["tauri"], reason = "Reached only through tauri (D-10)." },
+    { crate = "wry", wrappers = ["tauri-runtime-wry"], reason = "Reached only through tauri (D-10)." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[advisories]
+# Fail on RustSec advisories and on yanked crates. An ignore entry needs a one-line reason,
+# the dependency path that brings it in and a review date (spec D-12 item 3).
+yanked = "deny"
+# RUSTSEC-2026-0594 (cookie 0.18.2, via tauri) was fixed in cookie 0.18.3, which Cargo.lock now resolves,
+# so no ignore is needed. Add an entry here only with all three of: reason, dependency path, review date.
+ignore = []

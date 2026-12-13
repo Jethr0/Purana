@@ -7,3 +7,7 @@ coverage/
 AGENTS.md
 CLAUDE.md
 .claude/
+
+# Rust (apps/desktop)
+apps/desktop/target/
+apps/desktop/src-tauri/gen/
