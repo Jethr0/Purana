@@ -3,7 +3,7 @@
 // The file name does not match the pattern vitest collects, so `pnpm test` does not run it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -352,5 +352,54 @@ describe('bypass closing', () => {
     ])
       fails({ 'apps/desktop/Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
     ok({ 'apps/desktop/Cargo.toml': `[workspace]\n${WS_LINTS}[workspace.lints.clippy.disallowed_methods]\nlevel = "deny"\n` });
+  });
+});
+
+describe('second review bypasses', () => {
+  it('refuses a symlink under apps/desktop (file or folder), but not in skipped generated folders', () => {
+    const files = rs('tests/evil.rs', '#![allow(clippy::disallowed_methods)]\n');
+    const root = tree(files);
+    mkdirSync(join(root, 'apps/desktop/crates/world-fs/src'), { recursive: true });
+    symlinkSync('../tests/evil.rs', join(root, 'apps/desktop/crates/world-fs/src/other.rs'));
+    const r = run(root);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('src/other.rs') && r.stderr.includes('symlink'), r.stderr);
+    const dirRoot = tree(files);
+    mkdirSync(join(dirRoot, 'apps/desktop/crates/world-fs/src'), { recursive: true });
+    symlinkSync('tests', join(dirRoot, 'apps/desktop/crates/world-fs/src/linked'));
+    assert.equal(run(dirRoot).status, 1);
+    const genRoot = tree(rs('tests/evil.rs', 'fn t() {}\n'));
+    mkdirSync(join(genRoot, 'apps/desktop/src-tauri/gen'), { recursive: true });
+    symlinkSync('../Cargo.toml', join(genRoot, 'apps/desktop/src-tauri/gen/x'));
+    assert.equal(run(genRoot).status, 0);
+  });
+  it('refuses a Cargo.toml under tests/ and a dependency path under tests/', () => {
+    fails({ 'apps/desktop/crates/world-fs/tests/evil/Cargo.toml': CRATE }, 'tests/evil/Cargo.toml');
+    for (const dep of ['[dependencies]\nevil = { path = "tests/evil" }\n', '[dependencies.evil]\npath = "./tests/evil"\n', '[dev-dependencies]\nevil = { path = "tests/evil" }\n', '[build-dependencies]\nevil = { version = "1", path = "tests/evil" }\n'])
+      fails({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}${dep}` }, 'crates/a/Cargo.toml');
+    ok({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../b" }\n` });
+  });
+  it('refuses a lint attribute with $ and lint attributes inside macro_rules! bodies', () => {
+    fails(rs('src/other.rs', 'macro_rules! a { ($l:ident) => { #[allow(clippy::$l)] fn f() {} }; }\na!(style);\n'), 'other.rs');
+    fails(rs('src/other.rs', 'macro_rules! a { ($l:ident) => { #[expect(clippy::$l)] fn f() {} }; }\n'), 'other.rs');
+    fails(rs('src/other.rs', 'macro_rules! a { ($l:ident) => { #[cfg_attr(unix, allow(clippy::$l))] fn f() {} }; }\n'), 'other.rs');
+    fails(rs('src/other.rs', 'macro_rules! a { () => { #[warn(dead_code)] fn f() {} }; }\n'), 'other.rs');
+    fails(rs('src/other.rs', 'macro_rules! a ( () => ( #[allow(dead_code)] fn f() {} ); );\n'), 'other.rs');
+    ok(rs('src/other.rs', 'macro_rules! a { () => { #[derive(Debug)] struct S; }; }\n'));
+    ok(rs('src/other.rs', '#[cfg(test)]\nmod t { macro_rules! a { () => { #[allow(dead_code)] fn f() {} }; } }\n'));
+  });
+  it('refuses include, include_str and include_bytes as bare words in non-test code', () => {
+    for (const body of ['use std::include as inc;\ninc!("x");\n', 'use std::include_str as inc;\n', 'use core::{include_bytes as b};\n', 'macro_rules! m { () => { include!("x") } }\n', 'fn f() { let include = 1; }\n'])
+      fails(rs('src/other.rs', body), 'other.rs');
+    ok(rs('tests/x.rs', 'use std::include as inc;\n'));
+    ok(rs('src/other.rs', '#[cfg(test)]\nmod t { use std::include as inc; }\n'));
+  });
+  it('refuses --config passed to cargo and CARGO_HOME in workflows and Rust check scripts', () => {
+    fails({ '.github/workflows/desktop-rust.yml': 'jobs:\n  a:\n    steps:\n      - run: cargo --config build.rustflags=[] clippy\n' }, 'desktop-rust.yml');
+    fails({ '.github/workflows/desktop-rust.yml': 'jobs:\n  a:\n    steps:\n      - run: cargo clippy --config=x.toml\n' }, 'desktop-rust.yml');
+    fails({ 'scripts/desktop-check.mjs': "run('cargo', ['--config', 'x.toml', 'test']);\n" }, 'desktop-check.mjs');
+    fails({ '.github/workflows/desktop-rust.yml': 'env:\n  CARGO_HOME: /tmp/x\n' }, 'CARGO_HOME');
+    fails({ 'scripts/desktop-check.mjs': "process.env.CARGO_HOME = 'x';\n" }, 'CARGO_HOME');
+    ok({ '.github/workflows/desktop-rust.yml': 'jobs:\n  a:\n    steps:\n      - run: cargo test --workspace\n' });
   });
 });

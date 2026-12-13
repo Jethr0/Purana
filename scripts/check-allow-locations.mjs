@@ -67,7 +67,7 @@ const WEAKENED_LINTS = /\b(clippy\s*::\s*(?:disallowed_methods?|style|all|restri
 // Only build output is skipped under apps/desktop (a `gen` or `target` folder elsewhere is source).
 const SKIPPED_PATHS = new Set([`${DESKTOP}/target`, `${DESKTOP}/src-tauri/gen`]);
 const WEAKENED_TOKEN = /(?<![\w])(?:clippy\s*::\s*(?:disallowed_methods?|style|all)|disallowed_methods?|unsafe_code)(?![\w])/g;
-const BAD_ENV = ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_ALIAS_', 'CARGO_BUILD_RUSTC_WRAPPER', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CLIPPY_CONF_DIR', 'CLIPPY_ARGS'];
+const BAD_ENV = ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_ALIAS_', 'CARGO_BUILD_RUSTC_WRAPPER', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CLIPPY_CONF_DIR', 'CLIPPY_ARGS', 'CARGO_HOME'];
 const LINT_FLAGS = /(?:^|[\s'"])-[AW](?=[\s'"a-z])|--allow\b|--cap-lints|--force-warn|--warn\b/;
 const TEXT_EXTENSIONS = /\.(?:sh|mjs|js|cjs|ps1|cmd|bat|yml|yaml|toml|json)$/;
 
@@ -373,6 +373,9 @@ function checkManifest(text, file, out) {
     const key = e.path[e.path.length - 1];
     const target = ['lib', 'bin', 'example', 'bench'].includes(e.path[0]) && key === 'path';
     const build = e.path[0] === 'package' && key === 'build';
+    const dep = e.path[0] !== 'test' && /\bpath\s*=/.test(e.value) && TESTS_PATH.test(e.value);
+    const depKey = key === 'path' && e.path[0] !== 'test' && e.path.length > 2 && TESTS_PATH.test(e.value);
+    if (dep || depKey) out.push(`${file}:${e.line}: a dependency path points under tests/ (${e.value})`);
     if ((target || build) && TESTS_PATH.test(e.value)) out.push(`${file}:${e.line}: \`${key}\` points under tests/ (${e.value})`);
 
     const i = lintsIndex(e.path);
@@ -422,7 +425,7 @@ function walk(dir, visit, skip = () => false) {
     const p = join(dir, it.name);
     if (it.isDirectory()) {
       if (!skip(p, it.name)) walk(p, visit, skip);
-    } else if (it.isFile()) visit(p);
+    } else if (it.isFile() || it.isSymbolicLink()) visit(p, it);
   }
 }
 
@@ -445,8 +448,26 @@ function checkRust(text, rel, relDesktop, clippyPaths, out) {
     if (/\bpath\s*=/.test(masked.slice(a.start, a.end)))
       out.push(`${rel}:${lineOf(text, a.start)}: a \`path\` attribute is not permitted in non-test code (it can pull in files that are exempt from the lint rules)`);
   }
-  for (const m of masked.matchAll(/(?<![\w])include(?:_str|_bytes)?\s*!/g))
-    if (!exempt(m.index)) out.push(`${rel}:${lineOf(text, m.index)}: \`${m[0].replace(/\s+/g, '')}\` is not permitted in non-test code`);
+  for (const m of masked.matchAll(/(?<![\w])include(?:_str|_bytes)?(?![\w])/g))
+    if (!exempt(m.index)) out.push(`${rel}:${lineOf(text, m.index)}: \`${m[0]}\` is not permitted in non-test code, even renamed through a \`use\``);
+
+  // A lint attribute may not contain `$` (a macro could build the lint name), nor sit in a macro_rules! body.
+  const LINT_ATTR = /\b(?:allow|expect|warn|cfg_attr)\b/;
+  const macroBodies = [];
+  for (const m of masked.matchAll(/\bmacro_rules\s*!\s*[A-Za-z_]\w*\s*([{([])/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = matchClose(masked, open);
+    macroBodies.push([open, close === -1 ? masked.length : close + 1]);
+  }
+  for (const a of attrs) {
+    if (exempt(a.start)) continue;
+    const attrText = masked.slice(a.start, a.end);
+    if (!LINT_ATTR.test(attrText)) continue;
+    if (attrText.includes('$'))
+      out.push(`${rel}:${lineOf(text, a.start)}: a lint attribute containing \`$\` is not permitted (a macro could build the lint name)`);
+    else if (macroBodies.some(([x, y]) => a.start >= x && a.start < y))
+      out.push(`${rel}:${lineOf(text, a.start)}: a lint attribute inside a macro_rules! body is not permitted`);
+  }
 
   // Lint names used as bare tokens outside an attribute (a macro could build an allow from them).
   for (const m of masked.matchAll(WEAKENED_TOKEN)) {
@@ -514,6 +535,10 @@ function checkEnvText(text, rel, out, flags) {
     const at = text.indexOf(name);
     if (at !== -1) out.push(`${rel}:${lineOf(text, at)}: \`${name}\` is not permitted (it changes lints or the compiler)`);
   }
+  if (flags && /cargo/i.test(text)) {
+    const m = /(?:^|[\s'"])--config\b/.exec(text);
+    if (m) out.push(`${rel}:${lineOf(text, m.index)}: \`--config\` passed to cargo is not permitted`);
+  }
   if (flags && /clippy/i.test(text)) {
     const m = LINT_FLAGS.exec(text);
     if (m) out.push(`${rel}:${lineOf(text, m.index)}: lint flag \`${m[0].trim()}\` next to clippy is not permitted`);
@@ -555,13 +580,19 @@ export function checkAllowLocations(root) {
 
   walk(
     desktop,
-    (p) => {
+    (p, ent) => {
       const rel = relRoot(p);
+      if (ent.isSymbolicLink()) {
+        out.push(`${rel}:1: a symlink is not permitted under ${DESKTOP}`);
+        return;
+      }
       const relDesktop = posix(relative(desktop, p));
       const base = p.split(sep).pop();
       if (base === 'clippy.toml' || base === '.clippy.toml') {
         if (relDesktop !== 'clippy.toml') out.push(`${rel}:1: a second clippy config is not permitted (only ${DESKTOP}/clippy.toml)`);
       } else if (base.endsWith('.rs')) checkRust(readFileSync(p, 'utf8'), rel, relDesktop, clippyPaths.length ? clippyPaths : null, out);
+      else if (base === 'Cargo.toml' && relDesktop.split('/').slice(0, -1).includes('tests'))
+        out.push(`${rel}:1: a Cargo.toml under a tests/ folder is not permitted (it could be used as a path dependency)`);
       else if (base === 'Cargo.toml') checkManifest(readFileSync(p, 'utf8'), rel, out);
       else if (TEXT_EXTENSIONS.test(base)) checkEnvText(readFileSync(p, 'utf8'), rel, out, false);
     },
