@@ -22,8 +22,11 @@ Use this for every pull request, whether a human or an AI tool wrote it. Tick wh
 
 ## Architecture
 
-- [ ] `packages/core` imports no Node, Electron, Tauri or DOM APIs, and no native modules were added.
-- [ ] No decision logic was added to the UI. It lives in core behind the `CoreApi`.
+- [ ] `purana-core` does no I/O of its own: no `std::fs`, `std::net`, `std::process`, environment or clock calls, and no `rusqlite` or `tauri` dependency. It reaches the outside only through its traits (`FileStore`, `Watcher`, `Database`, `Platform`, `ImageCodec`).
+- [ ] No native Node modules were added. Native code lives only in the Rust crates.
+- [ ] No decision logic was added to the UI. It lives in core behind the generated `CoreApi`.
+- [ ] The web view gets only `CoreApi` commands. A new command is in `core-api`'s command table, `build.rs` and the capability file, and the parity test passes.
+- [ ] While `packages/core` exists, it gets fixes only, and each fix is mirrored in Rust with a parity fixture or test.
 - [ ] SQL stays read-only. No SQL path writes to the world.
 
 ## Plugins and MCP
@@ -36,7 +39,7 @@ Use this for every pull request, whether a human or an AI tool wrote it. Tick wh
 ## Licensing and content
 
 - [ ] **Where did new data come from?** Synthetic fixtures only. Game content only from SRD/ORC/CC packs with a license manifest. Real-world name data cites its source. No commercial book is named anywhere.
-- [ ] Is every **new dependency** AGPL-compatible, on the license allowlist, and free of native builds (native code only in the Rust crates under `apps/desktop`)?
+- [ ] Is every **new dependency** AGPL-compatible? JS dependencies are on the license allowlist and free of native builds; Rust crates pass `cargo deny`.
 - [ ] New source files have the SPDX header (`AGPL-3.0-or-later`, or `MIT` in `@purana/plugin-api`). Art is CC-BY-SA-4.0 and credited in `art/CREDITS.md`.
 - [ ] Every commit has a DCO `Signed-off-by:` line.
 
@@ -51,5 +54,5 @@ Use this for every pull request, whether a human or an AI tool wrote it. Tick wh
 ## Tests and docs
 
 - [ ] Tests were written first and cover the change, including failure and fail-closed paths.
-- [ ] `pnpm lint && pnpm typecheck && pnpm test` pass on all three OSes in CI.
+- [ ] `pnpm lint && pnpm typecheck && pnpm test` pass on all three OSes in CI. For changes under `crates/**`, `apps/desktop/src-tauri/**` or the root Cargo files, the Rust checks pass too (`cargo fmt`, `clippy`, `cargo test`, `cargo deny`).
 - [ ] Any change to file formats or Purana-owned syntax is reflected in the spec and `docs/syntax.md`.
