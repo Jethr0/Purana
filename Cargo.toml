@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
 resolver = "3"
-members = ["crates/*", "src-tauri"]
+members = ["crates/*", "apps/desktop/src-tauri"]
+exclude = ["spikes"]
 
 [workspace.package]
 edition = "2024"

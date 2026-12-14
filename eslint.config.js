@@ -8,7 +8,7 @@ import tseslint from 'typescript-eslint';
 const nodeBuiltins = builtinModules.filter((m) => !m.startsWith('node:'));
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**', '**/src-tauri/target/**', '**/src-tauri/gen/**', 'apps/desktop/target/**', 'apps/desktop/src-tauri/gen/**'] },
+  { ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**', '**/src-tauri/target/**', '**/src-tauri/gen/**', 'target/**', 'apps/desktop/src-tauri/gen/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

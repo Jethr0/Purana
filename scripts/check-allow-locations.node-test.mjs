@@ -3,7 +3,7 @@
 // The file name does not match the pattern vitest collects, so `pnpm test` does not run it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -39,11 +39,11 @@ all = { level = "deny", priority = -1 }
 `;
 const CRATE = '[package]\nname = "x"\n[lints]\nworkspace = true\n';
 
-// Builds a temp repo from { relative path: content }. apps/desktop/clippy.toml is added unless given.
+// Builds a temp repo from { relative path: content }. The root clippy.toml and Cargo.toml are added unless given.
 function tree(files) {
   const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
   made.push(root);
-  const all = { 'apps/desktop/clippy.toml': CLIPPY, ...files };
+  const all = { 'clippy.toml': CLIPPY, 'Cargo.toml': `[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}`, ...files };
   for (const [rel, content] of Object.entries(all)) {
     const p = join(root, rel);
     mkdirSync(dirname(p), { recursive: true });
@@ -52,7 +52,7 @@ function tree(files) {
   return root;
 }
 const run = (root) => spawnSync(process.execPath, [SCRIPT, root], { encoding: 'utf8' });
-const rs = (rel, content) => ({ [`apps/desktop/crates/world-fs/${rel}`]: content });
+const rs = (rel, content) => ({ [`crates/world-fs/${rel}`]: content });
 const ok = (files) => {
   const r = run(tree(files));
   assert.equal(r.status, 0, r.stderr);
@@ -66,9 +66,15 @@ const scopeFn = (name, body, attr = ALLOW) =>
   rs('src/scope.rs', `// SPDX-License-Identifier: AGPL-3.0-or-later\n${attr}\nfn ${name}() {\n${body}\n}\n`);
 
 describe('repo shape', () => {
-  it('passes a repo with no apps/desktop', () => {
+  it('passes a repo with no Rust at all', () => {
     const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
     made.push(root);
+    assert.equal(run(root).status, 0);
+  });
+  it('passes a repo without a root Cargo.toml', () => {
+    const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
+    made.push(root);
+    writeFileSync(join(root, 'README.md'), 'x\n');
     assert.equal(run(root).status, 0);
   });
   it('needs a root argument', () => {
@@ -179,13 +185,13 @@ describe('item-level allows in scope.rs', () => {
     ok(rs('src/scope.rs', `fn plain() { std::fs::write(p, b); }\n${ALLOW}\nfn open_ambient_dir() {}\n`));
   });
   it('fails closed when the call set cannot be read from clippy.toml', () => {
-    fails({ ...scopeFn('open_ambient_dir', ''), 'apps/desktop/clippy.toml': '# empty\n' }, 'clippy.toml');
+    fails({ ...scopeFn('open_ambient_dir', ''), 'clippy.toml': '# empty\n' }, 'clippy.toml');
   });
 });
 
 describe('item-level allows in open.rs', () => {
   const open = (name, body, attr = ALLOW) => ({
-    'apps/desktop/crates/index-db/src/open.rs': `${attr}\nfn ${name}() {\n${body}\n}\n`,
+    'crates/index-db/src/open.rs': `${attr}\nfn ${name}() {\n${body}\n}\n`,
   });
   it('permits the table functions with their calls', () => {
     ok(open('open_file_handle', 'let _ = Connection::open_with_flags(p, f);\nlet _ = std::fs::symlink_metadata(p);'));
@@ -198,7 +204,7 @@ describe('item-level allows in open.rs', () => {
     fails(open('reset_files', 'let _ = dir.rename("a", &dir, "b");'), '.rename(');
   });
   it('refuses a module-level allow', () => {
-    fails({ 'apps/desktop/crates/index-db/src/open.rs': '#![allow(clippy::disallowed_methods)]\n' }, 'open.rs', 'module-level');
+    fails({ 'crates/index-db/src/open.rs': '#![allow(clippy::disallowed_methods)]\n' }, 'open.rs', 'module-level');
   });
   it('refuses std::fs::write in open_file_handle', () => {
     fails(open('open_file_handle', 'let _ = std::fs::write(p, b);'), 'std::fs::write');
@@ -231,13 +237,13 @@ describe('brace matching ignores comments, strings and chars', () => {
 
 describe('Cargo.toml', () => {
   it('permits crates that inherit and a workspace table at deny or forbid', () => {
-    ok({ 'apps/desktop/Cargo.toml': `[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}`, 'apps/desktop/crates/a/Cargo.toml': CRATE });
+    ok({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}`, 'crates/a/Cargo.toml': CRATE });
   });
   it('refuses a crate with its own [lints.clippy] table', () => {
-    fails({ 'apps/desktop/crates/a/Cargo.toml': '[package]\nname = "a"\n[lints.clippy]\nall = "allow"\n' }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': '[package]\nname = "a"\n[lints.clippy]\nall = "allow"\n' }, 'crates/a/Cargo.toml');
   });
   it('refuses a crate that does not inherit the workspace lints', () => {
-    fails({ 'apps/desktop/crates/a/Cargo.toml': '[package]\nname = "a"\n' }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': '[package]\nname = "a"\n' }, 'crates/a/Cargo.toml');
   });
   it('refuses workspace lints set below deny, and unsafe_code below forbid', () => {
     for (const body of [
@@ -248,23 +254,27 @@ describe('Cargo.toml', () => {
       '[workspace.lints.rust]\nunsafe_code = "deny"\n',
       '[workspace]\nlints.rust.unsafe_code = "allow"\n',
     ])
-      fails({ 'apps/desktop/Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
+      fails({ 'Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
   });
 });
 
 describe('other config', () => {
   it('refuses a second clippy.toml, also .clippy.toml', () => {
-    fails({ 'apps/desktop/crates/a/clippy.toml': '# x\n' }, 'crates/a/clippy.toml');
-    fails({ 'apps/desktop/crates/a/.clippy.toml': '# x\n' }, '.clippy.toml');
-    fails({ 'apps/desktop/.clippy.toml': '# x\n' }, '.clippy.toml');
-    fails({ 'clippy.toml': '# x\n' }, 'clippy.toml');
+    fails({ 'crates/a/clippy.toml': '# x\n' }, 'crates/a/clippy.toml');
+    fails({ 'crates/a/.clippy.toml': '# x\n' }, '.clippy.toml');
+    fails({ '.clippy.toml': '# x\n' }, '.clippy.toml');
+    fails({ 'apps/desktop/clippy.toml': '# x\n' }, 'apps/desktop/clippy.toml');
+    fails({ 'crates/a/clippy.toml': '# x\n' }, 'only clippy.toml at the repo root');
+  });
+  it('permits the root clippy.toml and a stray one is named', () => {
+    ok({ 'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n' + WS_LINTS });
   });
   it('refuses any .cargo/config or config.toml anywhere in the repo, even a harmless one', () => {
     const harmless = '[build]\njobs = 4\n';
-    for (const rel of ['.cargo/config', '.cargo/config.toml', 'apps/desktop/.cargo/config.toml', 'apps/desktop/crates/a/.cargo/config', 'packages/core/.cargo/config.toml'])
+    for (const rel of ['.cargo/config', '.cargo/config.toml', 'crates/a/.cargo/config', 'packages/core/.cargo/config.toml'])
       fails({ [rel]: harmless }, rel);
     for (const body of ['[build]\nrustflags = ["-Aclippy::all"]\n', '[alias]\nc = "clippy -- --allow clippy::style"\n'])
-      fails({ 'apps/desktop/.cargo/config.toml': body }, '.cargo/config.toml');
+      fails({ '.cargo/config.toml': body }, '.cargo/config.toml');
   });
   it('refuses CLIPPY_CONF_DIR and CLIPPY_ARGS in workflows and Rust check scripts', () => {
     fails({ '.github/workflows/desktop-rust.yml': 'env:\n  CLIPPY_CONF_DIR: /tmp/x\n' }, 'desktop-rust.yml');
@@ -290,10 +300,17 @@ describe('other config', () => {
 
 describe('bypass closing', () => {
   const sneaky = '#![allow(clippy::disallowed_methods)]\nfn f() {}\n';
-  it('scans gen, target and node_modules folders outside apps/desktop/target and src-tauri/gen', () => {
+  it('scans gen, target and node_modules folders outside the root target and src-tauri/gen', () => {
     for (const dir of ['gen', 'target', 'node_modules'])
       fails(rs(`src/${dir}/evil.rs`, sneaky), `src/${dir}/evil.rs`);
-    ok({ 'apps/desktop/target/debug/x.rs': sneaky, 'apps/desktop/src-tauri/gen/x.rs': sneaky });
+    ok({ 'target/debug/x.rs': sneaky, 'apps/desktop/src-tauri/gen/x.rs': sneaky });
+  });
+  it('skips the root target/ but scans a crate-level target/', () => {
+    ok({ 'target/debug/x.rs': sneaky });
+    fails({ 'crates/a/target/x.rs': sneaky }, 'crates/a/target/x.rs');
+  });
+  it('permits the test-file allow under apps/desktop/src-tauri/tests/', () => {
+    ok({ 'apps/desktop/src-tauri/tests/x.rs': sneaky });
   });
   it('refuses #[path], include!, include_str! and include_bytes! in non-test Rust', () => {
     for (const body of [
@@ -312,9 +329,9 @@ describe('bypass closing', () => {
   });
   it('refuses a lib, bin, example, bench or build path under tests/ in Cargo.toml', () => {
     for (const extra of ['[lib]\npath = "tests/lib.rs"\n', '[[bin]]\nname = "x"\npath = "tests/main.rs"\n', '[[example]]\nname = "x"\npath = "./tests/e.rs"\n', '[[bench]]\nname = "x"\npath = "tests/b.rs"\n'])
-      fails({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}${extra}` }, 'crates/a/Cargo.toml');
-    fails({ 'apps/desktop/crates/a/Cargo.toml': '[package]\nname = "a"\nbuild = "tests/build.rs"\n[lints]\nworkspace = true\n' }, 'crates/a/Cargo.toml');
-    ok({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}[lib]\npath = "src/lib.rs"\n[[test]]\nname = "t"\npath = "tests/t.rs"\n` });
+      fails({ 'crates/a/Cargo.toml': `${CRATE}${extra}` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': '[package]\nname = "a"\nbuild = "tests/build.rs"\n[lints]\nworkspace = true\n' }, 'crates/a/Cargo.toml');
+    ok({ 'crates/a/Cargo.toml': `${CRATE}[lib]\npath = "src/lib.rs"\n[[test]]\nname = "t"\npath = "tests/t.rs"\n` });
   });
   it('limits an inner #![cfg(test)] to its enclosing braces', () => {
     fails(rs('src/other.rs', 'mod inner {\n    #![cfg(test)]\n}\n#![allow(clippy::disallowed_methods)]\nfn f() {}\n'), 'other.rs');
@@ -350,23 +367,121 @@ describe('bypass closing', () => {
       '[workspace.lints]\nclippy = {\n  disallowed_methods = "allow",\n}\n',
       '[workspace.lints.clippy]\ndisallowed_method = "allow"\n',
     ])
-      fails({ 'apps/desktop/Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
-    ok({ 'apps/desktop/Cargo.toml': `[workspace]\n${WS_LINTS}[workspace.lints.clippy.disallowed_methods]\nlevel = "deny"\n` });
+      fails({ 'Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
+    ok({ 'Cargo.toml': `[workspace]\n${WS_LINTS}[workspace.lints.clippy.disallowed_methods]\nlevel = "deny"\n` });
+  });
+});
+
+describe('after the workspace move', () => {
+  const sneaky = '#![allow(clippy::disallowed_methods)]\nfn f() {}\n';
+  const bare = (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
+    made.push(root);
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), content);
+    }
+    return root;
+  };
+  it('scans crates/ even with no root Cargo.toml', () => {
+    const r = run(bare({ 'crates/a/src/lib.rs': sneaky }));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('crates/a/src/lib.rs'), r.stderr);
+  });
+  it('refuses a root [package], and scans root src/ and build.rs', () => {
+    const pkg = `[package]\nname = "x"\n[lints]\nworkspace = true\n[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}`;
+    const r = run(tree({ 'Cargo.toml': pkg, 'src/lib.rs': sneaky, 'build.rs': sneaky }));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    for (const m of ['Cargo.toml', 'src/lib.rs', 'build.rs']) assert.ok(r.stderr.includes(m), `${m}\n${r.stderr}`);
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}[[bin]]\nname = "b"\npath = "src/b.rs"\n` }, 'Cargo.toml');
+  });
+  it('refuses a workspace member other than crates/* and apps/desktop/src-tauri', () => {
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", "apps/desktop/extra"]\n${WS_LINTS}` }, 'apps/desktop/extra');
+    ok({ 'Cargo.toml': `[workspace]\nresolver = "3"\nmembers = ["crates/*", "apps/desktop/src-tauri"]\nexclude = ["spikes"]\n${WS_LINTS}` });
+  });
+  it('reports a clippy.toml inside crates/node_modules', () => {
+    fails({ 'crates/node_modules/clippy.toml': '# x\n' }, 'crates/node_modules/clippy.toml');
+  });
+  it('refuses a symlinked root config file', () => {
+    const root = tree({});
+    unlinkSync(join(root, 'clippy.toml'));
+    writeFileSync(join(root, 'real.toml'), CLIPPY);
+    symlinkSync('real.toml', join(root, 'clippy.toml'));
+    const r = run(root);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('clippy.toml') && r.stderr.includes('symlink'), r.stderr);
+  });
+  it('refuses lint-changing variables in root rust-toolchain and deny.toml', () => {
+    for (const f of ['rust-toolchain.toml', 'rust-toolchain', 'deny.toml'])
+      fails({ [f]: '# RUSTFLAGS\n' }, f);
+  });
+});
+
+describe('workspace members and linked folders', () => {
+  const members = (list, extra = '') => `[workspace]\nresolver = "3"\nmembers = [\n${list}]\n${extra}${WS_LINTS}`;
+  it('reads a multi-line members array', () => {
+    fails({ 'Cargo.toml': members('  "crates/*",\n  "evil",\n') }, 'evil');
+    ok({ 'Cargo.toml': members('  "crates/*",\n  "apps/desktop/src-tauri",\n') });
+    fails({ 'Cargo.toml': '[workspace]\nmembers = [\n  "crates/*",\n' + WS_LINTS }, 'members');
+  });
+  it('refuses an inline workspace table', () => {
+    fails({ 'Cargo.toml': 'workspace = { members = ["crates/*", "evil"] }\n' }, 'workspace');
+  });
+  it('requires the unsafe_code and clippy::all workspace lints in the root manifest', () => {
+    fails({ 'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n' }, 'workspace.lints');
+  });
+  it('refuses [patch] and [replace] in the root manifest', () => {
+    fails({ 'Cargo.toml': members('  "crates/*",\n', '[patch.crates-io]\nx = { path = "evil" }\n') }, 'patch');
+    fails({ 'Cargo.toml': members('  "crates/*",\n', '[replace]\n"x:1.0.0" = { path = "evil" }\n') }, 'replace');
+  });
+  it('refuses a dependency path that leaves crates/ and apps/desktop/src-tauri', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../../evil" }\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies.b]\npath = "../../evil"\n` }, 'crates/a/Cargo.toml');
+    ok({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../b" }\n` });
+  });
+  it('refuses a symlinked crates folder', () => {
+    const root = tree({ 'node_modules/crates/clippy.toml': '# x\n' });
+    symlinkSync('node_modules/crates', join(root, 'crates'));
+    const r = run(root);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('crates') && r.stderr.includes('symlink'), r.stderr);
+  });
+});
+
+describe('out-of-tree manifest paths', () => {
+  it('refuses absolute and backslash dependency paths', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "/abs/evil" }\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "C:\\\\evil" }\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies.b]\npath = "..\\\\b"\n` }, 'crates/a/Cargo.toml');
+  });
+  it('refuses a target or build path that leaves the crate folder', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[lib]\npath = "../../evil.rs"\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[[bin]]\nname = "b"\npath = "../b/src/main.rs"\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[[test]]\nname = "t"\npath = "/abs/t.rs"\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': '[package]\nname = "a"\nbuild = "../../evil.rs"\n[lints]\nworkspace = true\n' }, 'crates/a/Cargo.toml');
+  });
+  it('refuses triple-quoted values in a manifest', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = """../../evil""" }\n` }, 'triple-quoted');
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ['''evil''']\n${WS_LINTS}` }, 'triple-quoted');
+  });
+  it('reads a single-quoted member that contains a bracket', () => {
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", 'ev]il']\n${WS_LINTS}` }, 'ev]il');
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", 'x', "ev]il"]\n${WS_LINTS}` }, 'ev]il');
   });
 });
 
 describe('second review bypasses', () => {
-  it('refuses a symlink under apps/desktop (file or folder), but not in skipped generated folders', () => {
+  it('refuses a symlink under crates/ (file or folder), but not in skipped generated folders', () => {
     const files = rs('tests/evil.rs', '#![allow(clippy::disallowed_methods)]\n');
     const root = tree(files);
-    mkdirSync(join(root, 'apps/desktop/crates/world-fs/src'), { recursive: true });
-    symlinkSync('../tests/evil.rs', join(root, 'apps/desktop/crates/world-fs/src/other.rs'));
+    mkdirSync(join(root, 'crates/world-fs/src'), { recursive: true });
+    symlinkSync('../tests/evil.rs', join(root, 'crates/world-fs/src/other.rs'));
     const r = run(root);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.ok(r.stderr.includes('src/other.rs') && r.stderr.includes('symlink'), r.stderr);
     const dirRoot = tree(files);
-    mkdirSync(join(dirRoot, 'apps/desktop/crates/world-fs/src'), { recursive: true });
-    symlinkSync('tests', join(dirRoot, 'apps/desktop/crates/world-fs/src/linked'));
+    mkdirSync(join(dirRoot, 'crates/world-fs/src'), { recursive: true });
+    symlinkSync('tests', join(dirRoot, 'crates/world-fs/src/linked'));
     assert.equal(run(dirRoot).status, 1);
     const genRoot = tree(rs('tests/evil.rs', 'fn t() {}\n'));
     mkdirSync(join(genRoot, 'apps/desktop/src-tauri/gen'), { recursive: true });
@@ -374,10 +489,10 @@ describe('second review bypasses', () => {
     assert.equal(run(genRoot).status, 0);
   });
   it('refuses a Cargo.toml under tests/ and a dependency path under tests/', () => {
-    fails({ 'apps/desktop/crates/world-fs/tests/evil/Cargo.toml': CRATE }, 'tests/evil/Cargo.toml');
+    fails({ 'crates/world-fs/tests/evil/Cargo.toml': CRATE }, 'tests/evil/Cargo.toml');
     for (const dep of ['[dependencies]\nevil = { path = "tests/evil" }\n', '[dependencies.evil]\npath = "./tests/evil"\n', '[dev-dependencies]\nevil = { path = "tests/evil" }\n', '[build-dependencies]\nevil = { version = "1", path = "tests/evil" }\n'])
-      fails({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}${dep}` }, 'crates/a/Cargo.toml');
-    ok({ 'apps/desktop/crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../b" }\n` });
+      fails({ 'crates/a/Cargo.toml': `${CRATE}${dep}` }, 'crates/a/Cargo.toml');
+    ok({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../b" }\n` });
   });
   it('refuses a lint attribute with $ and lint attributes inside macro_rules! bodies', () => {
     fails(rs('src/other.rs', 'macro_rules! a { ($l:ident) => { #[allow(clippy::$l)] fn f() {} }; }\na!(style);\n'), 'other.rs');

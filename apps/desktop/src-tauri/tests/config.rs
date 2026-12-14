@@ -326,7 +326,8 @@ fn rule_no_devtools(cargo_toml: &str) -> Result<(), String> {
 }
 
 fn workspace_manifests() -> Vec<PathBuf> {
-    let ws = root().join("..");
+    // The repo root: this crate is apps/desktop/src-tauri.
+    let ws = root().join("../../..");
     let mut files = vec![ws.join("Cargo.toml"), root().join("Cargo.toml")];
     for e in fs::read_dir(ws.join("crates")).unwrap() {
         files.push(e.unwrap().path().join("Cargo.toml"));
