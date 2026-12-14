@@ -99,9 +99,9 @@ fn make_dir_symlink(link: &Path, target: &Path) -> Result<(), String> {
     std::os::unix::fs::symlink(target, link).map_err(|e| format!("symlink refused: {e}"))
 }
 
-/// ERROR_STOPPED_ON_SYMLINK
+/// ERROR_STOPPED_ON_SYMLINK (681, 0x2A9; windows-sys `Win32::Foundation`).
 #[cfg(windows)]
-const STOPPED_ON_SYMLINK: i32 = 1281;
+const STOPPED_ON_SYMLINK: i32 = 681;
 
 #[cfg(windows)]
 fn expect_stopped_on_symlink<T>(r: std::io::Result<T>, what: &str) -> Result<(), String> {
