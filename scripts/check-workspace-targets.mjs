@@ -23,22 +23,38 @@ const inside = (parent, child) => {
 };
 
 // Returns the violation strings for the two parsed `cargo metadata` documents.
-export function checkWorkspaceTargets(root, noDeps, full) {
+// `real` resolves a path through symlinks (identity for saved JSON); a path it cannot resolve is a violation.
+export function checkWorkspaceTargets(root, noDeps, full, real = (p) => p) {
   const out = [];
+  const resolveReal = (p, who) => {
+    try {
+      return real(p);
+    } catch {
+      out.push(`${who}: cannot resolve ${posix(relative(root, p))}`);
+      return null;
+    }
+  };
   const allowedDir = (dir) => {
     const rel = posix(relative(root, dir));
     return /^crates\/[^/]+$/.test(rel) || rel === SHELL;
   };
   for (const pkg of noDeps.packages ?? []) {
-    const dir = dirname(pkg.manifest_path);
-    if (!allowedDir(dir)) out.push(`${pkg.name}: manifest ${posix(relative(root, pkg.manifest_path))} is outside crates/<name>/ and ${SHELL}/`);
-    for (const t of pkg.targets ?? [])
-      if (!inside(dir, t.src_path))
-        out.push(`${pkg.name}: target \`${t.name}\` (${(t.kind ?? []).join(',')}) has its source ${posix(relative(root, t.src_path))} outside the package folder`);
+    const manifest = resolveReal(pkg.manifest_path, pkg.name);
+    if (manifest === null) continue;
+    const dir = dirname(manifest);
+    if (!allowedDir(dir)) out.push(`${pkg.name}: manifest ${posix(relative(root, manifest))} is outside crates/<name>/ and ${SHELL}/`);
+    for (const t of pkg.targets ?? []) {
+      const src = resolveReal(t.src_path, `${pkg.name} target \`${t.name}\``);
+      if (src !== null && !inside(dir, src))
+        out.push(`${pkg.name}: target \`${t.name}\` (${(t.kind ?? []).join(',')}) has its source ${posix(relative(root, src))} outside the package folder`);
+    }
   }
-  for (const pkg of full.packages ?? [])
-    if (pkg.source == null && !allowedDir(dirname(pkg.manifest_path)))
-      out.push(`${pkg.name}: path package ${posix(relative(root, pkg.manifest_path))} is outside crates/<name>/ and ${SHELL}/`);
+  for (const pkg of full.packages ?? []) {
+    if (pkg.source != null) continue;
+    const manifest = resolveReal(pkg.manifest_path, pkg.name);
+    if (manifest !== null && !allowedDir(dirname(manifest)))
+      out.push(`${pkg.name}: path package ${posix(relative(root, manifest))} is outside crates/<name>/ and ${SHELL}/`);
+  }
   return out;
 }
 
@@ -59,7 +75,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const fullFile = opt('--full-json');
   const noDeps = noDepsFile ? JSON.parse(readFileSync(noDepsFile, 'utf8')) : metadata(root, ['--no-deps']);
   const full = fullFile ? JSON.parse(readFileSync(fullFile, 'utf8')) : metadata(root, []);
-  const violations = checkWorkspaceTargets(root, noDeps, full);
+  const violations = checkWorkspaceTargets(root, noDeps, full, noDepsFile || fullFile ? undefined : realpathSync);
   for (const v of violations) console.error(v);
   if (violations.length > 0) {
     console.error(`check-workspace-targets: ${violations.length} violation(s)`);

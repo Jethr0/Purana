@@ -17,15 +17,17 @@ if (probe.error || probe.status !== 0) {
   process.exit(1);
 }
 
+// The checks that read manifests (and run no build script) come first, so nothing is compiled
+// before they pass.
 const steps = [
   ['allow-location script tests', 'node', ['--test', 'scripts/check-allow-locations.node-test.mjs'], repo],
-  ['cargo fmt --check', 'cargo', ['fmt', '--check'], repo],
-  ['cargo clippy', 'cargo', ['clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings'], repo],
+  ['allow-location check', 'node', ['scripts/check-allow-locations.mjs', '.'], repo],
   ['workspace-target script tests', 'node', ['--test', 'scripts/check-workspace-targets.node-test.mjs'], repo],
   ['workspace-target check', 'node', ['scripts/check-workspace-targets.mjs'], repo],
+  ['cargo fmt --check', 'cargo', ['fmt', '--check'], repo],
+  ['cargo clippy', 'cargo', ['clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings'], repo],
   ['cargo test', 'cargo', ['test', '--workspace', '--all-features'], repo],
   ['cargo deny check', 'cargo', ['deny', 'check'], repo],
-  ['allow-location check', 'node', ['scripts/check-allow-locations.mjs', '.'], repo],
 ];
 
 for (const [name, cmd, args, cwd] of steps) {

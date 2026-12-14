@@ -370,6 +370,8 @@ const ALLOWED_DEP_ROOTS = [CRATES, SHELL];
 const TESTS_PATH = /(?:^|["'\\/])tests[\\/]/;
 
 function checkManifest(text, file, out) {
+  const triple = /"""|'''/.exec(text);
+  if (triple) out.push(`${file}:${text.slice(0, triple.index).split('\n').length}: triple-quoted values are not permitted in a manifest`);
   const { headers, entries } = parseToml(text);
   const isPackage = headers.some((h) => h.path.length === 1 && h.path[0] === 'package');
   let inherits = false;

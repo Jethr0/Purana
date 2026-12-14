@@ -86,20 +86,20 @@ jobs:
       - name: Allow-location script tests
         if: runner.os == 'Linux'
         run: node --test scripts/check-allow-locations.node-test.mjs
-      - name: cargo fmt --check
-        run: cargo fmt --check
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Allow-location check
+        if: runner.os == 'Linux'
+        run: node scripts/check-allow-locations.mjs .
       - name: Workspace-target script tests
         if: runner.os == 'Linux'
         run: node --test scripts/check-workspace-targets.node-test.mjs
       - name: Workspace-target check
         run: node scripts/check-workspace-targets.mjs
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: cargo test
         run: cargo test --workspace --all-features
       - name: cargo deny check
         if: runner.os == 'Linux'
         run: cargo deny check
-      - name: Allow-location check
-        if: runner.os == 'Linux'
-        run: node scripts/check-allow-locations.mjs .

@@ -460,6 +460,10 @@ describe('out-of-tree manifest paths', () => {
     fails({ 'crates/a/Cargo.toml': `${CRATE}[[test]]\nname = "t"\npath = "/abs/t.rs"\n` }, 'crates/a/Cargo.toml');
     fails({ 'crates/a/Cargo.toml': '[package]\nname = "a"\nbuild = "../../evil.rs"\n[lints]\nworkspace = true\n' }, 'crates/a/Cargo.toml');
   });
+  it('refuses triple-quoted values in a manifest', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = """../../evil""" }\n` }, 'triple-quoted');
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ['''evil''']\n${WS_LINTS}` }, 'triple-quoted');
+  });
   it('reads a single-quoted member that contains a bracket', () => {
     fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", 'ev]il']\n${WS_LINTS}` }, 'ev]il');
     fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", 'x', "ev]il"]\n${WS_LINTS}` }, 'ev]il');

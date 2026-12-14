@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { checkWorkspaceTargets } from './check-workspace-targets.mjs';
+
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-workspace-targets.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'workspace-targets-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -63,5 +65,16 @@ describe('check-workspace-targets', () => {
   it('ignores registry packages', () => {
     const reg = { name: 'serde', source: 'registry+https://github.com/rust-lang/crates.io-index', manifest_path: '/home/u/.cargo/registry/serde/Cargo.toml', targets: [] };
     assert.equal(runAt(good(), [...good(), reg]).status, 0);
+  });
+  it('compares real paths: a link out of the package folder is refused, an unresolvable path is refused', () => {
+    const noDeps = { packages: [pkg('a', 'crates/a')] };
+    const linked = (p) => (p.endsWith('src/lib.rs') ? `${ROOT}/evil/x.rs` : p);
+    const v = checkWorkspaceTargets(ROOT, noDeps, noDeps, linked);
+    assert.ok(v.some((m) => m.includes('outside the package folder')), v.join('\n'));
+    const broken = () => {
+      throw new Error('ENOENT');
+    };
+    assert.ok(checkWorkspaceTargets(ROOT, noDeps, noDeps, broken).some((m) => m.includes('cannot resolve')));
+    assert.deepEqual(checkWorkspaceTargets(ROOT, noDeps, noDeps, (p) => p), []);
   });
 });
