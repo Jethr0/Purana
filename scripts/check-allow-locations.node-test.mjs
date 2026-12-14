@@ -448,6 +448,24 @@ describe('workspace members and linked folders', () => {
   });
 });
 
+describe('out-of-tree manifest paths', () => {
+  it('refuses absolute and backslash dependency paths', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "/abs/evil" }\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "C:\\\\evil" }\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies.b]\npath = "..\\\\b"\n` }, 'crates/a/Cargo.toml');
+  });
+  it('refuses a target or build path that leaves the crate folder', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[lib]\npath = "../../evil.rs"\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[[bin]]\nname = "b"\npath = "../b/src/main.rs"\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[[test]]\nname = "t"\npath = "/abs/t.rs"\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': '[package]\nname = "a"\nbuild = "../../evil.rs"\n[lints]\nworkspace = true\n' }, 'crates/a/Cargo.toml');
+  });
+  it('reads a single-quoted member that contains a bracket', () => {
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", 'ev]il']\n${WS_LINTS}` }, 'ev]il');
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", 'x', "ev]il"]\n${WS_LINTS}` }, 'ev]il');
+  });
+});
+
 describe('second review bypasses', () => {
   it('refuses a symlink under crates/ (file or folder), but not in skipped generated folders', () => {
     const files = rs('tests/evil.rs', '#![allow(clippy::disallowed_methods)]\n');

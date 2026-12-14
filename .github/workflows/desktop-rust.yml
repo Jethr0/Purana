@@ -14,6 +14,7 @@ on:
       - 'rust-toolchain.toml'
       - 'fixtures/parity/**'
       - 'scripts/check-allow-locations*'
+      - 'scripts/check-workspace-targets*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
       - '**/.cargo/**'
@@ -35,6 +36,7 @@ on:
       - 'rust-toolchain.toml'
       - 'fixtures/parity/**'
       - 'scripts/check-allow-locations*'
+      - 'scripts/check-workspace-targets*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
       - '**/.cargo/**'
@@ -88,6 +90,11 @@ jobs:
         run: cargo fmt --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Workspace-target script tests
+        if: runner.os == 'Linux'
+        run: node --test scripts/check-workspace-targets.node-test.mjs
+      - name: Workspace-target check
+        run: node scripts/check-workspace-targets.mjs
       - name: cargo test
         run: cargo test --workspace --all-features
       - name: cargo deny check

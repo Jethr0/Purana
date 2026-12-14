@@ -24,7 +24,7 @@
 // keeps the item-level allows narrow. These are known residuals, not guarantees.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, normalize, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative, sep, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const CRATES = 'crates';
@@ -383,11 +383,19 @@ function checkManifest(text, file, out) {
     const depKey = key === 'path' && e.path[0] !== 'test' && e.path.length > 2 && TESTS_PATH.test(e.value);
     if (dep || depKey) out.push(`${file}:${e.line}: a dependency path points under tests/ (${e.value})`);
     const isTarget = ['lib', 'bin', 'example', 'bench', 'test'].includes(e.path[0]);
-    const depPath = isTarget ? null : key === 'path' && e.path.length > 2 ? e.value : /\bpath\s*=\s*("[^"]*"|'[^']*')/.exec(e.value)?.[1];
-    if (depPath) {
-      const dest = posix(normalize(join(dirname(file), depPath.slice(1, -1))));
-      if (!ALLOWED_DEP_ROOTS.some((r) => dest === r || dest.startsWith(`${r}/`)))
-        out.push(`${file}:${e.line}: a dependency path leaves ${CRATES}/ and ${SHELL}/ (${depPath})`);
+    const isBuild = e.path[0] === 'package' && key === 'build';
+    const rawPath = isTarget
+      ? e.path.length === 2 && key === 'path' ? e.value : null
+      : isBuild
+        ? e.value
+        : key === 'path' && e.path.length > 2 ? e.value : /\bpath\s*=\s*("[^"]*"|'[^']*')/.exec(e.value)?.[1];
+    if (rawPath && /^["']/.test(rawPath)) {
+      const value = rawPath.slice(1, -1);
+      // A target or build script must stay in the crate's own folder; a dependency in crates/ or src-tauri.
+      const roots = isTarget || isBuild ? [posix(dirname(file))] : ALLOWED_DEP_ROOTS;
+      const dest = posix(normalize(join(dirname(file), value)));
+      const bad = isAbsolute(value) || win32.isAbsolute(value) || value.includes('\\') || !roots.some((r) => dest === r || dest.startsWith(`${r}/`));
+      if (bad) out.push(`${file}:${e.line}: a path leaves ${isTarget || isBuild ? 'its crate folder' : `${CRATES}/ and ${SHELL}/`} or is absolute (${rawPath})`);
     }
     if ((target || build) && TESTS_PATH.test(e.value)) out.push(`${file}:${e.line}: \`${key}\` points under tests/ (${e.value})`);
 
@@ -563,16 +571,35 @@ const ROOT_TEXT_FILES = ['deny.toml', 'rust-toolchain', 'rust-toolchain.toml'];
 const WORKSPACE_MEMBERS = [`${CRATES}/*`, SHELL];
 
 // Reads the array that starts on line `line` (1-based) after the `=`, across lines, up to its
-// closing `]`. Returns the quoted strings, or null when it does not close or holds anything but
-// strings and commas (the caller refuses it, so an unreadable array fails closed).
+// closing `]`. Returns the strings, or null when it does not close or holds anything but strings
+// and commas (the caller refuses it, so an unreadable array fails closed). Strings with a
+// backslash are refused as ambiguous.
 function readStringArray(text, line) {
   const lines = text.split('\n').map(stripTomlComment);
-  let body = lines[line - 1].slice(lines[line - 1].indexOf('=') + 1);
-  for (let k = line; !/\]/.test(body.replace(/"[^"]*"|'[^']*'/g, '')) && k < lines.length; k++) body += `\n${lines[k]}`;
-  const bare = body.replace(/"[^"]*"|'[^']*'/g, '""');
-  const m = /^\s*\[((?:\s*""\s*,?)*)\s*\]\s*$/.exec(bare.slice(0, bare.indexOf(']') + 1));
-  if (!m) return null;
-  return [...body.slice(0, body.indexOf(']', body.lastIndexOf('"') + 1) + 1).matchAll(/"([^"]*)"|'([^']*)'/g)].map((x) => x[1] ?? x[2]);
+  const src = `${lines[line - 1].slice(lines[line - 1].indexOf('=') + 1)}\n${lines.slice(line).join('\n')}`;
+  let i = 0;
+  const skip = () => {
+    while (i < src.length && /\s/.test(src[i])) i++;
+  };
+  skip();
+  if (src[i++] !== '[') return null;
+  const list = [];
+  for (;;) {
+    skip();
+    const c = src[i];
+    if (c === ']') return list;
+    if (c === '"' || c === "'") {
+      const end = src.indexOf(c, i + 1);
+      if (end === -1) return null;
+      const value = src.slice(i + 1, end);
+      if (value.includes('\\') || value.includes('\n')) return null;
+      list.push(value);
+      i = end + 1;
+      skip();
+      if (src[i] === ',') i++;
+      else if (src[i] !== ']') return null;
+    } else return null;
+  }
 }
 
 // The root manifest is a pure workspace: no package or target tables, no patch or replace, no
