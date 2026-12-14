@@ -24,7 +24,7 @@
 // keeps the item-level allows narrow. These are known residuals, not guarantees.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, normalize, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const CRATES = 'crates';
@@ -366,6 +366,7 @@ const levelOf = (value) => {
 const lintsIndex = (path) => path.findIndex((p, k) => p === 'lints' && (k === 0 || path[k - 1] === 'workspace'));
 
 const LINT_MENTION = /disallowed_methods?|unsafe_code/;
+const ALLOWED_DEP_ROOTS = [CRATES, SHELL];
 const TESTS_PATH = /(?:^|["'\\/])tests[\\/]/;
 
 function checkManifest(text, file, out) {
@@ -381,6 +382,13 @@ function checkManifest(text, file, out) {
     const dep = e.path[0] !== 'test' && /\bpath\s*=/.test(e.value) && TESTS_PATH.test(e.value);
     const depKey = key === 'path' && e.path[0] !== 'test' && e.path.length > 2 && TESTS_PATH.test(e.value);
     if (dep || depKey) out.push(`${file}:${e.line}: a dependency path points under tests/ (${e.value})`);
+    const isTarget = ['lib', 'bin', 'example', 'bench', 'test'].includes(e.path[0]);
+    const depPath = isTarget ? null : key === 'path' && e.path.length > 2 ? e.value : /\bpath\s*=\s*("[^"]*"|'[^']*')/.exec(e.value)?.[1];
+    if (depPath) {
+      const dest = posix(normalize(join(dirname(file), depPath.slice(1, -1))));
+      if (!ALLOWED_DEP_ROOTS.some((r) => dest === r || dest.startsWith(`${r}/`)))
+        out.push(`${file}:${e.line}: a dependency path leaves ${CRATES}/ and ${SHELL}/ (${depPath})`);
+    }
     if ((target || build) && TESTS_PATH.test(e.value)) out.push(`${file}:${e.line}: \`${key}\` points under tests/ (${e.value})`);
 
     const i = lintsIndex(e.path);
@@ -554,22 +562,42 @@ const ROOT_CONFIG_FILES = ['Cargo.toml', 'Cargo.lock', 'clippy.toml', 'deny.toml
 const ROOT_TEXT_FILES = ['deny.toml', 'rust-toolchain', 'rust-toolchain.toml'];
 const WORKSPACE_MEMBERS = [`${CRATES}/*`, SHELL];
 
-// The root manifest is a pure workspace: no package or target tables, and only the known members.
+// Reads the array that starts on line `line` (1-based) after the `=`, across lines, up to its
+// closing `]`. Returns the quoted strings, or null when it does not close or holds anything but
+// strings and commas (the caller refuses it, so an unreadable array fails closed).
+function readStringArray(text, line) {
+  const lines = text.split('\n').map(stripTomlComment);
+  let body = lines[line - 1].slice(lines[line - 1].indexOf('=') + 1);
+  for (let k = line; !/\]/.test(body.replace(/"[^"]*"|'[^']*'/g, '')) && k < lines.length; k++) body += `\n${lines[k]}`;
+  const bare = body.replace(/"[^"]*"|'[^']*'/g, '""');
+  const m = /^\s*\[((?:\s*""\s*,?)*)\s*\]\s*$/.exec(bare.slice(0, bare.indexOf(']') + 1));
+  if (!m) return null;
+  return [...body.slice(0, body.indexOf(']', body.lastIndexOf('"') + 1) + 1).matchAll(/"([^"]*)"|'([^']*)'/g)].map((x) => x[1] ?? x[2]);
+}
+
+// The root manifest is a pure workspace: no package or target tables, no patch or replace, no
+// inline workspace table, the workspace lints present, and only the known members.
 function checkRootManifest(text, out) {
   const { headers, entries } = parseToml(text);
+  const banned = ['package', 'lib', 'bin', 'test', 'bench', 'example', 'patch', 'replace'];
   for (const h of headers)
-    if (['package', 'lib', 'bin', 'test', 'bench', 'example'].includes(h.path[0]))
-      out.push(`Cargo.toml:${h.line}: the root manifest must be a pure workspace; \`${h.path[0]}\` is not permitted`);
+    if (banned.includes(h.path[0])) out.push(`Cargo.toml:${h.line}: the root manifest must be a pure workspace; \`${h.path[0]}\` is not permitted`);
   for (const e of entries) {
-    if (['package', 'lib', 'bin', 'test', 'bench', 'example'].includes(e.path[0]))
-      out.push(`Cargo.toml:${e.line}: the root manifest must be a pure workspace; \`${e.path[0]}\` is not permitted`);
-    if (e.path.join('.') === 'workspace.members')
-      for (const m of e.value.matchAll(/"([^"]*)"|'([^']*)'/g)) {
-        const member = m[1] ?? m[2];
-        if (!WORKSPACE_MEMBERS.includes(member))
-          out.push(`Cargo.toml:${e.line}: workspace member \`${member}\` is not permitted (only ${WORKSPACE_MEMBERS.join(', ')})`);
-      }
+    if (banned.includes(e.path[0])) out.push(`Cargo.toml:${e.line}: the root manifest must be a pure workspace; \`${e.path[0]}\` is not permitted`);
+    const key = e.path.join('.');
+    if (key === 'workspace') out.push(`Cargo.toml:${e.line}: an inline \`workspace\` table is not permitted; use a [workspace] table`);
+    if (['workspace.members', 'workspace.exclude', 'workspace.default-members'].includes(key)) {
+      const list = readStringArray(text, e.line);
+      if (!list) out.push(`Cargo.toml:${e.line}: \`${key}\` could not be read as a list of strings`);
+      else if (key !== 'workspace.exclude')
+        for (const member of list)
+          if (!WORKSPACE_MEMBERS.includes(member))
+            out.push(`Cargo.toml:${e.line}: workspace member \`${member}\` is not permitted (only ${WORKSPACE_MEMBERS.join(', ')})`);
+    }
   }
+  const has = (prefix) => entries.some((e) => e.path.slice(0, prefix.length).join('.') === prefix.join('.')) ;
+  for (const need of [['workspace', 'lints', 'rust', 'unsafe_code'], ['workspace', 'lints', 'clippy', 'all']])
+    if (!has(need)) out.push(`Cargo.toml:1: the root manifest must set \`${need.join('.')}\``);
 }
 
 // Returns a list of violation strings (empty when the tree is clean).
@@ -611,6 +639,14 @@ export function checkAllowLocations(root) {
     }
     if (st.isSymbolicLink()) out.push(`${name}:1: a symlink is not permitted for a root config file`);
     else if (st.isFile() && ROOT_TEXT_FILES.includes(name)) checkEnvText(readFileSync(p, 'utf8'), name, out, false);
+  }
+
+  for (const dir of ['apps', 'apps/desktop', CRATES, SHELL]) {
+    try {
+      if (lstatSync(join(root, dir)).isSymbolicLink()) out.push(`${dir}:1: a symlink is not permitted for ${dir}`);
+    } catch {
+      // absent: nothing to check
+    }
   }
 
   const rootManifest = join(root, 'Cargo.toml');

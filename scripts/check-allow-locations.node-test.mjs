@@ -417,6 +417,37 @@ describe('after the workspace move', () => {
   });
 });
 
+describe('workspace members and linked folders', () => {
+  const members = (list, extra = '') => `[workspace]\nresolver = "3"\nmembers = [\n${list}]\n${extra}${WS_LINTS}`;
+  it('reads a multi-line members array', () => {
+    fails({ 'Cargo.toml': members('  "crates/*",\n  "evil",\n') }, 'evil');
+    ok({ 'Cargo.toml': members('  "crates/*",\n  "apps/desktop/src-tauri",\n') });
+    fails({ 'Cargo.toml': '[workspace]\nmembers = [\n  "crates/*",\n' + WS_LINTS }, 'members');
+  });
+  it('refuses an inline workspace table', () => {
+    fails({ 'Cargo.toml': 'workspace = { members = ["crates/*", "evil"] }\n' }, 'workspace');
+  });
+  it('requires the unsafe_code and clippy::all workspace lints in the root manifest', () => {
+    fails({ 'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n' }, 'workspace.lints');
+  });
+  it('refuses [patch] and [replace] in the root manifest', () => {
+    fails({ 'Cargo.toml': members('  "crates/*",\n', '[patch.crates-io]\nx = { path = "evil" }\n') }, 'patch');
+    fails({ 'Cargo.toml': members('  "crates/*",\n', '[replace]\n"x:1.0.0" = { path = "evil" }\n') }, 'replace');
+  });
+  it('refuses a dependency path that leaves crates/ and apps/desktop/src-tauri', () => {
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../../evil" }\n` }, 'crates/a/Cargo.toml');
+    fails({ 'crates/a/Cargo.toml': `${CRATE}[dependencies.b]\npath = "../../evil"\n` }, 'crates/a/Cargo.toml');
+    ok({ 'crates/a/Cargo.toml': `${CRATE}[dependencies]\nb = { path = "../b" }\n` });
+  });
+  it('refuses a symlinked crates folder', () => {
+    const root = tree({ 'node_modules/crates/clippy.toml': '# x\n' });
+    symlinkSync('node_modules/crates', join(root, 'crates'));
+    const r = run(root);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('crates') && r.stderr.includes('symlink'), r.stderr);
+  });
+});
+
 describe('second review bypasses', () => {
   it('refuses a symlink under crates/ (file or folder), but not in skipped generated folders', () => {
     const files = rs('tests/evil.rs', '#![allow(clippy::disallowed_methods)]\n');
