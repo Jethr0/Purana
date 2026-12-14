@@ -4,27 +4,37 @@ on:
   pull_request:
     branches: [develop]
     paths:
-      - 'apps/desktop/**'
+      - 'crates/**'
+      - 'apps/desktop/src-tauri/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'clippy.toml'
+      - 'deny.toml'
+      - 'rust-toolchain.toml'
+      - 'fixtures/parity/**'
       - 'scripts/check-allow-locations*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
       - '**/.cargo/**'
-      - '**/clippy.toml'
       - '**/.clippy.toml'
-      - '**/rust-toolchain*'
       - 'package.json'
       - 'eslint.config.js'
   push:
     branches: [develop]
     paths:
-      - 'apps/desktop/**'
+      - 'crates/**'
+      - 'apps/desktop/src-tauri/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'clippy.toml'
+      - 'deny.toml'
+      - 'rust-toolchain.toml'
+      - 'fixtures/parity/**'
       - 'scripts/check-allow-locations*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
       - '**/.cargo/**'
-      - '**/clippy.toml'
       - '**/.clippy.toml'
-      - '**/rust-toolchain*'
       - 'package.json'
       - 'eslint.config.js'
 
@@ -38,7 +48,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: apps/desktop
+        working-directory: .
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -49,7 +59,7 @@ jobs:
           components: rustfmt, clippy
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop
+          workspaces: .
       - name: Linux packages for Tauri
         if: runner.os == 'Linux'
         run: |
@@ -74,7 +84,7 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --all-features
       - name: cargo deny check
         if: runner.os == 'Linux'
         run: cargo deny check

@@ -10,7 +10,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
-const desktop = join(repo, 'apps', 'desktop');
 
 const probe = spawnSync('cargo', ['--version'], { stdio: 'ignore' });
 if (probe.error || probe.status !== 0) {
@@ -20,10 +19,10 @@ if (probe.error || probe.status !== 0) {
 
 const steps = [
   ['allow-location script tests', 'node', ['--test', 'scripts/check-allow-locations.node-test.mjs'], repo],
-  ['cargo fmt --check', 'cargo', ['fmt', '--check'], desktop],
-  ['cargo clippy', 'cargo', ['clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings'], desktop],
-  ['cargo test', 'cargo', ['test', '--workspace'], desktop],
-  ['cargo deny check', 'cargo', ['deny', 'check'], desktop],
+  ['cargo fmt --check', 'cargo', ['fmt', '--check'], repo],
+  ['cargo clippy', 'cargo', ['clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings'], repo],
+  ['cargo test', 'cargo', ['test', '--workspace', '--all-features'], repo],
+  ['cargo deny check', 'cargo', ['deny', 'check'], repo],
   ['allow-location check', 'node', ['scripts/check-allow-locations.mjs', '.'], repo],
 ];
 

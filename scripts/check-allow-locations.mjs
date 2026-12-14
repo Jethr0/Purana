@@ -9,9 +9,11 @@
 // variables and flags (RUSTFLAGS, CLIPPY_CONF_DIR, CLIPPY_ARGS, wrappers, aliases) in workflows
 // and the Rust check scripts. It also refuses constructs that could pull exempt code into a
 // library: `#[path]`, `include!`, `include_str!`, `include_bytes!` in non-test code, and a
-// `path` or `build` under `tests/` in a Cargo.toml. A repo without `apps/desktop` passes.
+// `path` or `build` under `tests/` in a Cargo.toml. A repo without a root `Cargo.toml` passes.
+// It scans `crates/`, `apps/desktop/src-tauri/`, the root Cargo files, `.cargo` folders, the
+// workflows and the Rust check scripts.
 //
-// Known limit of the call-set check: it matches the paths in `apps/desktop/clippy.toml` as text in
+// Known limit of the call-set check: it matches the paths in the root `clippy.toml` as text in
 // the masked body of a permitted function (comments, strings and chars blanked). It sees the full
 // path (`std::fs::write`) and its last two segments (`fs::write`, `Dir::write`), so a `use` import
 // does not hide a call. It cannot see: an aliased import (`use std::fs::write as w`), a name
@@ -25,10 +27,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const DESKTOP = 'apps/desktop';
+const CRATES = 'crates';
+const SHELL = 'apps/desktop/src-tauri';
+const CLIPPY_FILE = 'clippy.toml';
 
 // Modules that may carry a module-level `#![allow(clippy::disallowed_methods)]`, relative to
-// apps/desktop. The two modules that own all world writes and all world reads.
+// the repo root. The two modules that own all world writes and all world reads.
 const MODULE_LEVEL_FILES = ['crates/world-fs/src/change.rs', 'crates/world-fs/src/read.rs'];
 
 // The config-store module (spec D-12 item 2) may also carry a module-level allow. Its path is
@@ -62,10 +66,11 @@ const ITEM_LEVEL_FILES = {
 // Disallowed paths that are also matched when written bare (`use cap_std::ambient_authority;`).
 const BARE_NAMES = new Set(['ambient_authority']);
 
-const TEST_FOLDER = /^(?:crates\/[^/]+|src-tauri)\/tests\//;
+const TEST_FOLDER = /^(?:crates\/[^/]+|apps\/desktop\/src-tauri)\/tests\//;
 const WEAKENED_LINTS = /\b(clippy\s*::\s*(?:disallowed_methods?|style|all|restriction)|unsafe_code|warnings|renamed_and_removed_lints|unknown_lints)\b/g;
-// Only build output is skipped under apps/desktop (a `gen` or `target` folder elsewhere is source).
-const SKIPPED_PATHS = new Set([`${DESKTOP}/target`, `${DESKTOP}/src-tauri/gen`]);
+// Only build output is skipped: the root `target` and the shell's `gen` (a `gen` or `target`
+// folder elsewhere is source).
+const SKIPPED_PATHS = new Set(['target', `${SHELL}/gen`]);
 const WEAKENED_TOKEN = /(?<![\w])(?:clippy\s*::\s*(?:disallowed_methods?|style|all)|disallowed_methods?|unsafe_code)(?![\w])/g;
 const BAD_ENV = ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_ALIAS_', 'CARGO_BUILD_RUSTC_WRAPPER', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CLIPPY_CONF_DIR', 'CLIPPY_ARGS', 'CARGO_HOME'];
 const LINT_FLAGS = /(?:^|[\s'"])-[AW](?=[\s'"a-z])|--allow\b|--cap-lints|--force-warn|--warn\b/;
@@ -431,14 +436,14 @@ function walk(dir, visit, skip = () => false) {
 
 const posix = (p) => p.split(sep).join('/');
 
-function checkRust(text, rel, relDesktop, clippyPaths, out) {
+function checkRust(text, rel, relRepo, clippyPaths, out) {
   const masked = maskRust(text);
   const attrs = findAttributes(masked);
   const tests = testRanges(masked, attrs);
   const inTest = (idx) => tests.some(([a, b]) => idx >= a && idx < b);
-  const underTestsFolder = TEST_FOLDER.test(relDesktop);
-  const moduleLevelOk = MODULE_LEVEL_FILES.includes(relDesktop) || CONFIG_STORE_MODULE_FILES.includes(relDesktop);
-  const itemLevel = ITEM_LEVEL_FILES[relDesktop];
+  const underTestsFolder = TEST_FOLDER.test(relRepo);
+  const moduleLevelOk = MODULE_LEVEL_FILES.includes(relRepo) || CONFIG_STORE_MODULE_FILES.includes(relRepo);
+  const itemLevel = ITEM_LEVEL_FILES[relRepo];
 
   const exempt = (idx) => underTestsFolder || inTest(idx);
 
@@ -500,7 +505,7 @@ function checkRust(text, rel, relDesktop, clippyPaths, out) {
           out.push(`${where}: allow on fn \`${fn.name}\` has no \`reason\``);
         if (!fn.body) continue;
         if (!clippyPaths) {
-          out.push(`${where}: ${DESKTOP}/clippy.toml is missing or lists no disallowed-methods, so the call set of fn \`${fn.name}\` cannot be checked`);
+          out.push(`${where}: ${CLIPPY_FILE} is missing or lists no disallowed-methods, so the call set of fn \`${fn.name}\` cannot be checked`);
           continue;
         }
         const body = masked.slice(fn.body[0], fn.body[1]);
@@ -548,21 +553,21 @@ function checkEnvText(text, rel, out, flags) {
 // Returns a list of violation strings (empty when the tree is clean).
 export function checkAllowLocations(root) {
   const out = [];
-  const desktop = join(root, DESKTOP);
   const relRoot = (p) => posix(relative(root, p));
+  const isFile = (p) => existsSync(p) && statSync(p).isFile();
 
-  // No second clippy config at the root, and no cargo config anywhere (we need none).
-  for (const name of ['clippy.toml', '.clippy.toml'])
-    if (existsSync(join(root, name))) out.push(`${name}: a second clippy config is not permitted (only ${DESKTOP}/clippy.toml)`);
+  // No clippy config except the root one, and no cargo config anywhere (we need none).
   walk(
     root,
     (p) => {
       const parts = relRoot(p).split('/');
       const base = parts[parts.length - 1];
+      if ((base === 'clippy.toml' || base === '.clippy.toml') && parts.join('/') !== CLIPPY_FILE)
+        out.push(`${parts.join('/')}:1: a second clippy config is not permitted (only ${CLIPPY_FILE} at the repo root)`);
       if ((base === 'config' || base === 'config.toml') && parts[parts.length - 2] === '.cargo')
         out.push(`${parts.join('/')}:1: a .cargo config file is not permitted anywhere (Purana needs none)`);
     },
-    (p, name) => name === '.git' || name === 'node_modules' || relRoot(p) === `${DESKTOP}/target`,
+    (p, name) => name === '.git' || name === 'node_modules' || relRoot(p) === 'target',
   );
 
   // Workflows and the Rust check scripts.
@@ -573,31 +578,31 @@ export function checkAllowLocations(root) {
     for (const name of readdirSync(scripts))
       if (/^desktop-.*\.(?:mjs|js|sh)$/.test(name)) checkEnvText(readFileSync(join(scripts, name), 'utf8'), `scripts/${name}`, out, true);
 
-  if (!existsSync(desktop) || !statSync(desktop).isDirectory()) return out;
+  const rootManifest = join(root, 'Cargo.toml');
+  if (!isFile(rootManifest)) return out;
+  checkManifest(readFileSync(rootManifest, 'utf8'), 'Cargo.toml', out);
 
-  const clippyFile = join(desktop, 'clippy.toml');
-  const clippyPaths = existsSync(clippyFile) ? readDisallowedPaths(readFileSync(clippyFile, 'utf8')) : [];
+  const clippyFile = join(root, CLIPPY_FILE);
+  const clippyPaths = isFile(clippyFile) ? readDisallowedPaths(readFileSync(clippyFile, 'utf8')) : [];
 
-  walk(
-    desktop,
-    (p, ent) => {
-      const rel = relRoot(p);
-      if (ent.isSymbolicLink()) {
-        out.push(`${rel}:1: a symlink is not permitted under ${DESKTOP}`);
-        return;
-      }
-      const relDesktop = posix(relative(desktop, p));
-      const base = p.split(sep).pop();
-      if (base === 'clippy.toml' || base === '.clippy.toml') {
-        if (relDesktop !== 'clippy.toml') out.push(`${rel}:1: a second clippy config is not permitted (only ${DESKTOP}/clippy.toml)`);
-      } else if (base.endsWith('.rs')) checkRust(readFileSync(p, 'utf8'), rel, relDesktop, clippyPaths.length ? clippyPaths : null, out);
-      else if (base === 'Cargo.toml' && relDesktop.split('/').slice(0, -1).includes('tests'))
-        out.push(`${rel}:1: a Cargo.toml under a tests/ folder is not permitted (it could be used as a path dependency)`);
-      else if (base === 'Cargo.toml') checkManifest(readFileSync(p, 'utf8'), rel, out);
-      else if (TEXT_EXTENSIONS.test(base)) checkEnvText(readFileSync(p, 'utf8'), rel, out, false);
-    },
-    (p) => SKIPPED_PATHS.has(relRoot(p)),
-  );
+  const visit = (p, ent) => {
+    const rel = relRoot(p);
+    if (ent.isSymbolicLink()) {
+      out.push(`${rel}:1: a symlink is not permitted under ${CRATES} or ${SHELL}`);
+      return;
+    }
+    const base = p.split(sep).pop();
+    if (base === 'clippy.toml' || base === '.clippy.toml') return;
+    if (base.endsWith('.rs')) checkRust(readFileSync(p, 'utf8'), rel, rel, clippyPaths.length ? clippyPaths : null, out);
+    else if (base === 'Cargo.toml' && rel.split('/').slice(0, -1).includes('tests'))
+      out.push(`${rel}:1: a Cargo.toml under a tests/ folder is not permitted (it could be used as a path dependency)`);
+    else if (base === 'Cargo.toml') checkManifest(readFileSync(p, 'utf8'), rel, out);
+    else if (TEXT_EXTENSIONS.test(base)) checkEnvText(readFileSync(p, 'utf8'), rel, out, false);
+  };
+  for (const dir of [CRATES, SHELL]) {
+    const abs = join(root, dir);
+    if (existsSync(abs) && statSync(abs).isDirectory()) walk(abs, visit, (p) => SKIPPED_PATHS.has(relRoot(p)));
+  }
   return out;
 }
 
