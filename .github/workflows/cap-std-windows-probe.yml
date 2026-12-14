@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: cap-std Windows probe
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run the probe
+        run: cargo test --manifest-path spikes/cap-std-windows-probe/Cargo.toml -- --nocapture --test-threads=1
+      - name: Record the runner image and the cap-std version
+        if: always()
+        run: |
+          echo "Runner image version: $env:ImageVersion"
+          cargo tree -p cap-std --manifest-path spikes/cap-std-windows-probe/Cargo.toml --depth 0
