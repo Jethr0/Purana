@@ -26,7 +26,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().join("My Worlds").join("Côte Brisée");
+    let base = tmp.path().join("My Worlds").join("C\u{f4}te Bris\u{e9}e");
     let world_path = base.join("world");
     let outside_path = base.join("outside");
     fs::create_dir_all(world_path.join("People")).expect("make world");
@@ -82,12 +82,9 @@ fn make_junction(link: &Path, target: &Path) -> Result<(), String> {
     expect(
         out.status.success(),
         &format!(
-            "mklink /J failed: {}",
-            format!(
-                "{} {}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
+            "mklink /J failed: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         ),
     )
 }
