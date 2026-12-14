@@ -23,7 +23,7 @@
 // path and no path in the file's call set ends in the same name, whatever the receiver type. Clippy itself still sees all of those; the text match only
 // keeps the item-level allows narrow. These are known residuals, not guarantees.
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -550,6 +550,28 @@ function checkEnvText(text, rel, out, flags) {
   }
 }
 
+const ROOT_CONFIG_FILES = ['Cargo.toml', 'Cargo.lock', 'clippy.toml', 'deny.toml', 'rust-toolchain', 'rust-toolchain.toml'];
+const ROOT_TEXT_FILES = ['deny.toml', 'rust-toolchain', 'rust-toolchain.toml'];
+const WORKSPACE_MEMBERS = [`${CRATES}/*`, SHELL];
+
+// The root manifest is a pure workspace: no package or target tables, and only the known members.
+function checkRootManifest(text, out) {
+  const { headers, entries } = parseToml(text);
+  for (const h of headers)
+    if (['package', 'lib', 'bin', 'test', 'bench', 'example'].includes(h.path[0]))
+      out.push(`Cargo.toml:${h.line}: the root manifest must be a pure workspace; \`${h.path[0]}\` is not permitted`);
+  for (const e of entries) {
+    if (['package', 'lib', 'bin', 'test', 'bench', 'example'].includes(e.path[0]))
+      out.push(`Cargo.toml:${e.line}: the root manifest must be a pure workspace; \`${e.path[0]}\` is not permitted`);
+    if (e.path.join('.') === 'workspace.members')
+      for (const m of e.value.matchAll(/"([^"]*)"|'([^']*)'/g)) {
+        const member = m[1] ?? m[2];
+        if (!WORKSPACE_MEMBERS.includes(member))
+          out.push(`Cargo.toml:${e.line}: workspace member \`${member}\` is not permitted (only ${WORKSPACE_MEMBERS.join(', ')})`);
+      }
+  }
+}
+
 // Returns a list of violation strings (empty when the tree is clean).
 export function checkAllowLocations(root) {
   const out = [];
@@ -578,9 +600,25 @@ export function checkAllowLocations(root) {
     for (const name of readdirSync(scripts))
       if (/^desktop-.*\.(?:mjs|js|sh)$/.test(name)) checkEnvText(readFileSync(join(scripts, name), 'utf8'), `scripts/${name}`, out, true);
 
+  // Root config files: no symlinks, and the env-text check on the toolchain and deny files.
+  for (const name of ROOT_CONFIG_FILES) {
+    const p = join(root, name);
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) out.push(`${name}:1: a symlink is not permitted for a root config file`);
+    else if (st.isFile() && ROOT_TEXT_FILES.includes(name)) checkEnvText(readFileSync(p, 'utf8'), name, out, false);
+  }
+
   const rootManifest = join(root, 'Cargo.toml');
-  if (!isFile(rootManifest)) return out;
-  checkManifest(readFileSync(rootManifest, 'utf8'), 'Cargo.toml', out);
+  if (isFile(rootManifest)) {
+    const text = readFileSync(rootManifest, 'utf8');
+    checkManifest(text, 'Cargo.toml', out);
+    checkRootManifest(text, out);
+  }
 
   const clippyFile = join(root, CLIPPY_FILE);
   const clippyPaths = isFile(clippyFile) ? readDisallowedPaths(readFileSync(clippyFile, 'utf8')) : [];
@@ -592,13 +630,23 @@ export function checkAllowLocations(root) {
       return;
     }
     const base = p.split(sep).pop();
-    if (base === 'clippy.toml' || base === '.clippy.toml') return;
+    if (base === 'clippy.toml' || base === '.clippy.toml') {
+      // The whole-repo walk skips node_modules, which is also a valid `crates/*` member.
+      if (rel.split('/').includes('node_modules')) out.push(`${rel}:1: a second clippy config is not permitted (only ${CLIPPY_FILE} at the repo root)`);
+      return;
+    }
     if (base.endsWith('.rs')) checkRust(readFileSync(p, 'utf8'), rel, rel, clippyPaths.length ? clippyPaths : null, out);
     else if (base === 'Cargo.toml' && rel.split('/').slice(0, -1).includes('tests'))
       out.push(`${rel}:1: a Cargo.toml under a tests/ folder is not permitted (it could be used as a path dependency)`);
     else if (base === 'Cargo.toml') checkManifest(readFileSync(p, 'utf8'), rel, out);
     else if (TEXT_EXTENSIONS.test(base)) checkEnvText(readFileSync(p, 'utf8'), rel, out, false);
   };
+  // Root-level Rust folders and files: a root package would compile code the walks below miss.
+  for (const dir of ['src', 'tests', 'benches', 'examples']) {
+    const abs = join(root, dir);
+    if (existsSync(abs) && statSync(abs).isDirectory()) walk(abs, visit);
+  }
+  if (isFile(join(root, 'build.rs'))) visit(join(root, 'build.rs'), { isSymbolicLink: () => false });
   for (const dir of [CRATES, SHELL]) {
     const abs = join(root, dir);
     if (existsSync(abs) && statSync(abs).isDirectory()) walk(abs, visit, (p) => SKIPPED_PATHS.has(relRoot(p)));

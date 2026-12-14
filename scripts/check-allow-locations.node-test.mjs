@@ -3,7 +3,7 @@
 // The file name does not match the pattern vitest collects, so `pnpm test` does not run it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -369,6 +369,51 @@ describe('bypass closing', () => {
     ])
       fails({ 'Cargo.toml': `[workspace]\n${body}` }, 'Cargo.toml');
     ok({ 'Cargo.toml': `[workspace]\n${WS_LINTS}[workspace.lints.clippy.disallowed_methods]\nlevel = "deny"\n` });
+  });
+});
+
+describe('after the workspace move', () => {
+  const sneaky = '#![allow(clippy::disallowed_methods)]\nfn f() {}\n';
+  const bare = (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'allow-locations-'));
+    made.push(root);
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), content);
+    }
+    return root;
+  };
+  it('scans crates/ even with no root Cargo.toml', () => {
+    const r = run(bare({ 'crates/a/src/lib.rs': sneaky }));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('crates/a/src/lib.rs'), r.stderr);
+  });
+  it('refuses a root [package], and scans root src/ and build.rs', () => {
+    const pkg = `[package]\nname = "x"\n[lints]\nworkspace = true\n[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}`;
+    const r = run(tree({ 'Cargo.toml': pkg, 'src/lib.rs': sneaky, 'build.rs': sneaky }));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    for (const m of ['Cargo.toml', 'src/lib.rs', 'build.rs']) assert.ok(r.stderr.includes(m), `${m}\n${r.stderr}`);
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*"]\n${WS_LINTS}[[bin]]\nname = "b"\npath = "src/b.rs"\n` }, 'Cargo.toml');
+  });
+  it('refuses a workspace member other than crates/* and apps/desktop/src-tauri', () => {
+    fails({ 'Cargo.toml': `[workspace]\nmembers = ["crates/*", "apps/desktop/extra"]\n${WS_LINTS}` }, 'apps/desktop/extra');
+    ok({ 'Cargo.toml': `[workspace]\nresolver = "3"\nmembers = ["crates/*", "apps/desktop/src-tauri"]\nexclude = ["spikes"]\n${WS_LINTS}` });
+  });
+  it('reports a clippy.toml inside crates/node_modules', () => {
+    fails({ 'crates/node_modules/clippy.toml': '# x\n' }, 'crates/node_modules/clippy.toml');
+  });
+  it('refuses a symlinked root config file', () => {
+    const root = tree({});
+    unlinkSync(join(root, 'clippy.toml'));
+    writeFileSync(join(root, 'real.toml'), CLIPPY);
+    symlinkSync('real.toml', join(root, 'clippy.toml'));
+    const r = run(root);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('clippy.toml') && r.stderr.includes('symlink'), r.stderr);
+  });
+  it('refuses lint-changing variables in root rust-toolchain and deny.toml', () => {
+    for (const f of ['rust-toolchain.toml', 'rust-toolchain', 'deny.toml'])
+      fails({ [f]: '# RUSTFLAGS\n' }, f);
   });
 });
 

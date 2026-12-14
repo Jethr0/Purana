@@ -10,13 +10,16 @@ on:
       - 'Cargo.lock'
       - 'clippy.toml'
       - 'deny.toml'
+      - 'rust-toolchain'
       - 'rust-toolchain.toml'
       - 'fixtures/parity/**'
       - 'scripts/check-allow-locations*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
       - '**/.cargo/**'
+      - '**/clippy.toml'
       - '**/.clippy.toml'
+      - '**/rust-toolchain*'
       - 'package.json'
       - 'eslint.config.js'
   push:
@@ -28,13 +31,16 @@ on:
       - 'Cargo.lock'
       - 'clippy.toml'
       - 'deny.toml'
+      - 'rust-toolchain'
       - 'rust-toolchain.toml'
       - 'fixtures/parity/**'
       - 'scripts/check-allow-locations*'
       - 'scripts/desktop-check.mjs'
       - '.github/workflows/desktop-rust.yml'
       - '**/.cargo/**'
+      - '**/clippy.toml'
       - '**/.clippy.toml'
+      - '**/rust-toolchain*'
       - 'package.json'
       - 'eslint.config.js'
 
@@ -77,7 +83,6 @@ jobs:
         run: cargo install cargo-deny --version 0.22.0 --locked
       - name: Allow-location script tests
         if: runner.os == 'Linux'
-        working-directory: .
         run: node --test scripts/check-allow-locations.node-test.mjs
       - name: cargo fmt --check
         run: cargo fmt --check
@@ -90,5 +95,4 @@ jobs:
         run: cargo deny check
       - name: Allow-location check
         if: runner.os == 'Linux'
-        working-directory: .
         run: node scripts/check-allow-locations.mjs .
