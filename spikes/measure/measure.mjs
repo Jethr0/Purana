@@ -4,8 +4,12 @@
 // whole process tree's memory is sampled (idleMemoryBytes: macOS phys_footprint, Windows private working set,
 // Linux PSS; idleRssBytes: resident set). The idle run is repeated 3 times; the median launch is reported. Every run uses a FRESH copy of the pristine world.
 // Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file>
-//          --world <pristine dir> --out <file> [--contract] [--peak] [--build release|debug]
-//        node spikes/measure/measure.mjs --command <executable> [--out <file>] -- <args...>   (headless peak memory)
+//          --world <pristine dir> --out <file> --build release|debug [--contract] [--peak]
+//        node spikes/measure/measure.mjs --command <executable> --build release|debug [--out <file>] -- <args...>   (headless peak memory;
+//          the child's stdout goes to stderr so stdout carries only the JSON)
+// Peak sampling (--peak) needs the app to create `rebuild-start` and `rebuild-end` in the directory named by the
+// PURANA_SPIKE_MARKER_DIR environment variable around the rebuild. On macOS, WebKit helpers are attributed by
+// responsible pid, which needs root (see parseResponsiblePid), so run the macOS measurement with sudo.
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,12 +57,13 @@ export function listProcesses() {
 
 /**
  * Responsible pid of a macOS process: the pid launchd holds as the one the process runs on behalf of.
- * Source: `launchctl procinfo <pid>` prints a "responsible pid = N" line (the value of the kernel's
- * responsibility attribution that Activity Monitor uses to group helpers under their app). WebKit's
- * WebContent, Networking and GPU helpers are spawned by launchd, so their parent is launchd and only the
- * responsible pid ties them to the app that asked for them.
- * NOTE: the line format was written from the documented output and not yet checked against a live macOS
- * process table; run it by hand on macOS (see the PR) before trusting a B4 number.
+ * Source: `launchctl procinfo <pid>`, expected to print a "responsible pid = N" line. WebKit's WebContent,
+ * Networking and GPU helpers are spawned by launchd, so their parent is launchd and only the responsible pid
+ * ties them to the app that asked for them.
+ * UNVERIFIED: `man launchctl` says `procinfo` requires root privileges and that its output should not be relied
+ * on in production, so it fails for an unprivileged run (withResponsible then throws). The exact output line has
+ * NOT yet been observed on a live WebContent process: run `sudo launchctl procinfo <WebContent pid>` on macOS,
+ * paste the real line here and into the PR, and fix this pattern if it differs, before trusting a B4 number.
  */
 export function parseResponsiblePid(text) {
   const m = /responsible pid\s*=\s*(\d+)/i.exec(text);
@@ -68,13 +73,28 @@ export function parseResponsiblePid(text) {
 const isWebKitHelper = (p) => /com\.apple\.WebKit\./.test(p.name);
 
 /** Adds `responsible` to WebKit helper rows on macOS; other rows and platforms are returned unchanged. */
-export function withResponsible(procs, platform = process.platform) {
+const responsibleCache = new Map();
+
+/**
+ * Fails closed: throws if launchctl cannot be run, exits non-zero (it needs root) or prints no responsible pid for
+ * a WebKit helper, because dropping helpers would understate the app's memory. Results are cached per pid and
+ * start time (`cache`) so each tick does not re-run launchctl for every helper on the machine.
+ */
+export function withResponsible(procs, platform = process.platform, run = spawnSync, cache = responsibleCache) {
   if (platform !== 'darwin') return procs;
   return procs.map((p) => {
     if (!isWebKitHelper(p)) return p;
-    const r = spawnSync('launchctl', ['procinfo', String(p.pid)], { encoding: 'utf8' });
-    const responsible = parseResponsiblePid(r.stdout ?? '');
-    return responsible === undefined ? p : { ...p, responsible };
+    const key = `${p.pid}:${p.start}`;
+    if (!cache.has(key)) {
+      const r = run('launchctl', ['procinfo', String(p.pid)], { encoding: 'utf8' });
+      if (r.error || r.status !== 0) {
+        throw new Error(`launchctl procinfo ${p.pid} failed (${r.error?.message ?? `exit ${r.status}`}): this run needs root, or another source of the responsible pid. ${r.stderr ?? ''}`.trim());
+      }
+      const responsible = parseResponsiblePid(r.stdout ?? '');
+      if (responsible === undefined) throw new Error(`launchctl procinfo ${p.pid} printed no "responsible pid" line: this run needs root, or another source of the responsible pid`);
+      cache.set(key, responsible);
+    }
+    return { ...p, responsible: cache.get(key) };
   });
 }
 
@@ -100,9 +120,24 @@ export function collectTree(procs, rootPid, shell, platform = process.platform) 
   return [...picked.values()];
 }
 
-const snapshotTree = (rootPid, shell) => collectTree(withResponsible(listProcesses()), rootPid, shell);
+/** On macOS with the Tauri shell the tree must contain at least one WebKit helper, or the figure would leave out the web view. */
+export function assertHelperAttributed(tree, shell, platform = process.platform) {
+  if (platform === 'darwin' && shell === 'tauri' && !tree.some(isWebKitHelper)) {
+    throw new Error('no WebKit helper process is attributed to the app: the web view memory would be missing from the measurement');
+  }
+}
 
-/** Two measurements compare only when OS, architecture and build mode (release or debug) all match and are known. */
+function snapshotTree(rootPid, shell, requireHelper = true) {
+  const tree = collectTree(withResponsible(listProcesses()), rootPid, shell);
+  if (requireHelper) assertHelperAttributed(tree, shell);
+  return tree;
+}
+
+/**
+ * Two measurements compare only when OS, architecture and build mode (release or debug) all match and are known.
+ * A record without arch or buildMode (the old docs/decisions/0002-desktop-shell-data/tauri.json) is never comparable.
+ * B4 is the consumer: it must call this before setting any `comparable` flag.
+ */
 export function isComparable(a, b) {
   return Boolean(a.os && a.arch && a.buildMode)
     && a.os === b.os && a.arch === b.arch && a.buildMode === b.buildMode;
@@ -113,8 +148,15 @@ export function peakOf(series) {
   return { peak: series.length ? Math.max(...series) : 0, count: series.length };
 }
 
-const USAGE = 'Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file> --world <dir> --out <file> [--contract] [--peak] [--build release|debug]\n'
-  + '       node spikes/measure/measure.mjs --command <executable> [--out <file>] -- <args...>';
+const USAGE = 'Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file> --world <dir> --out <file> --build release|debug [--contract] [--peak]\n'
+  + '       node spikes/measure/measure.mjs --command <executable> --build release|debug [--out <file>] -- <args...>';
+
+/** Refuses a build mode that contradicts the binary's path (a cargo target folder names its profile). */
+function checkBuildAgainstPath(exe, mode) {
+  const p = exe.replace(/\\/g, '/');
+  const other = mode === 'release' ? 'debug' : 'release';
+  if (`/${p}`.includes(`/target/${other}/`)) throw new Error(`--build ${mode} but the binary path is under target/${other}/\n${USAGE}`);
+}
 
 /** @returns {{mode:'app'|'command', [k:string]:any}} Throws the usage text on bad input. */
 export function parseCli(argv) {
@@ -126,14 +168,20 @@ export function parseCli(argv) {
       options: {
         shell: { type: 'string' }, app: { type: 'string' }, installer: { type: 'string' },
         world: { type: 'string' }, out: { type: 'string' }, contract: { type: 'boolean', default: false },
-        peak: { type: 'boolean', default: false }, build: { type: 'string', default: 'release' },
+        peak: { type: 'boolean', default: false }, build: { type: 'string' },
         command: { type: 'string' },
       },
     });
   } catch (e) { throw new Error(`${e.message}\n${USAGE}`, { cause: e }); }
   const v = parsed.values;
-  if (v.command) return { mode: 'command', command: v.command, args: parsed.positionals, out: v.out };
-  if (v.shell !== 'tauri' || !v.app || !v.installer || !v.world || !v.out || !['release', 'debug'].includes(v.build)) throw new Error(USAGE);
+  if (!['release', 'debug'].includes(v.build)) throw new Error(USAGE);
+  if (v.command) {
+    if (v.shell || v.app || v.installer || v.world || v.contract || v.peak) throw new Error(USAGE);
+    checkBuildAgainstPath(v.command, v.build);
+    return { mode: 'command', command: v.command, args: parsed.positionals, out: v.out, buildMode: v.build };
+  }
+  if (v.shell !== 'tauri' || !v.app || !v.installer || !v.world || !v.out || parsed.positionals.length > 0) throw new Error(USAGE);
+  checkBuildAgainstPath(v.app, v.build);
   return { mode: 'app', shell: v.shell, app: v.app, installer: v.installer, world: v.world, out: v.out, contract: v.contract, peak: v.peak, buildMode: v.build };
 }
 
@@ -224,7 +272,7 @@ async function runToExit(app, shell, mode, pristine, label) {
   try {
     const code = await Promise.race([run.exited, sleep(RUN_TIMEOUT_MS).then(() => 'timeout')]);
     if (code === 'timeout') {
-      killTree(run.child, snapshotTree(run.child.pid, run.shell).map((p) => p.pid));
+      killTree(run.child, snapshotTree(run.child.pid, run.shell, false).map((p) => p.pid));
       throw new Error(`${label}: timed out`); }
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (code === 2 || (report && report.error)) throw new Error(`${label}: app reported error: ${report?.error ?? run.stderrTail()}`);
@@ -244,7 +292,7 @@ async function sampleIdle(app, shell, pristine) {
     const deadline = Date.now() + RUN_TIMEOUT_MS;
     while (!existsSync(outFile)) {
       if (Date.now() > deadline) throw new Error('idle: result file never appeared');
-      if (run.child.exitCode !== null) throw new Error(`idle: app exited early (${run.child.exitCode}): ${run.stderrTail()}`);
+      if (run.child.exitCode !== null || run.child.signalCode !== null) throw new Error(`idle: app exited early (${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
       await sleep(250);
     }
     await sleep(IDLE_SETTLE_MS);
@@ -282,17 +330,21 @@ const PEAK_INTERVAL_MS = 100;
 async function sampleSeries(rootPid, shell, done, active = () => true) {
   const series = [];
   let pids = [];
+  let activeMs = 0;
   while (!(await done())) {
     const t0 = Date.now();
-    if (active()) {
+    const isActive = active();
+    if (isActive) {
       const tree = snapshotTree(rootPid, shell);
       pids = tree.map((p) => p.pid);
       const priv = privateMemory(pids);
       series.push([...priv.values()].reduce((s, n) => s + n, 0));
     }
     await sleep(Math.max(0, PEAK_INTERVAL_MS - (Date.now() - t0)));
+    if (isActive) activeMs += Date.now() - t0;
   }
-  return { series, pids };
+  // The 100 ms target is not met where a tick is slow (PowerShell CIM queries, launchctl per helper): report what was achieved.
+  return { series, pids, meanIntervalMs: series.length ? round1(activeMs / series.length) : 0 };
 }
 
 /**
@@ -312,12 +364,12 @@ async function samplePeak(app, shell, pristine) {
     const started = () => existsSync(join(markers, 'rebuild-start'));
     const r = await sampleSeries(run.child.pid, shell, async () => {
       if (Date.now() > deadline) throw new Error('peak: rebuild-end marker never appeared');
-      if (run.child.exitCode !== null && !ended()) throw new Error(`peak: app exited before rebuild-end (${run.child.exitCode}): ${run.stderrTail()}`);
+      if ((run.child.exitCode !== null || run.child.signalCode !== null) && !ended()) throw new Error(`peak: app exited before rebuild-end (${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
       return ended();
     }, () => started() && !ended());
     pids = r.pids;
     if (r.series.length === 0) throw new Error('peak: no samples between the markers');
-    return peakOf(r.series);
+    return { ...peakOf(r.series), meanIntervalMs: r.meanIntervalMs };
   } finally {
     killTree(run.child, pids);
     await Promise.race([run.exited, sleep(5000)]);
@@ -327,16 +379,21 @@ async function samplePeak(app, shell, pristine) {
 
 /** Runs a headless command and reports its peak tree memory, sampled every 100 ms until it exits. */
 async function measureCommand(exe, args) {
-  const child = spawn(exe, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: process.platform !== 'win32' });
+  // The child's stdout goes to our stderr so that stdout carries only the JSON.
+  const child = spawn(exe, args, { stdio: ['ignore', 2, 'inherit'], detached: process.platform !== 'win32' });
   let exitCode = null;
+  let spawnError;
   const exited = new Promise((res) => {
     child.once('exit', (c) => { exitCode = c ?? -1; res(); });
-    child.once('error', () => { exitCode = -1; res(); });
+    child.once('error', (e) => { spawnError = e.message; exitCode = -1; res(); });
   });
   const t0 = Date.now();
-  const { series } = await sampleSeries(child.pid, 'headless', async () => exitCode !== null);
+  const { series, meanIntervalMs } = await sampleSeries(child.pid, 'headless', async () => exitCode !== null);
   await exited;
-  return { command: [exe, ...args], exitCode, wallMs: Date.now() - t0, peakMemoryBytes: peakOf(series).peak, peakSamples: series.length };
+  const { peak } = peakOf(series);
+  // A run that ended before the first useful sample, or never started, has no peak: fail rather than report 0.
+  const failure = spawnError ?? (series.length === 0 || peak === 0 ? 'no memory sample was taken before the command exited' : undefined);
+  return { command: [exe, ...args], exitCode: failure ? (exitCode === 0 ? -1 : exitCode) : exitCode, wallMs: Date.now() - t0, peakMemoryBytes: peak, peakSamples: series.length, meanIntervalMs, ...(failure ? { error: failure } : {}) };
 }
 
 // ---------- main ----------
@@ -346,7 +403,7 @@ async function main() {
   try { cli = parseCli(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(64); }
   if (cli.mode === 'command') {
     const r = await measureCommand(cli.command, cli.args);
-    const text = JSON.stringify({ os: OS, arch: process.arch, ...r }, null, 2) + '\n';
+    const text = JSON.stringify({ os: OS, arch: process.arch, buildMode: cli.buildMode, ...r }, null, 2) + '\n';
     if (cli.out) { mkdirSync(dirname(resolve(cli.out)), { recursive: true }); writeFileSync(cli.out, text); }
     console.log(text);
     process.exit(r.exitCode === 0 ? 0 : 1);
@@ -383,7 +440,7 @@ async function main() {
     installerBytes: statSync(values.installer).size,
     idleMemoryBytes: idle.idleMemoryBytes,
     idleRssBytes: idle.idleRssBytes,
-    ...(peak ? { peakMemoryBytes: peak.peak, peakSamples: peak.count } : {}),
+    ...(peak ? { peakMemoryBytes: peak.peak, peakSamples: peak.count, peakMeanIntervalMs: peak.meanIntervalMs } : {}),
     result,
     memoryBreakdown: idle.memoryBreakdown,
     idleRuns,
