@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { parseFootprint, parseSmapsRollup } from './measure.mjs';
+import { collectTree, isComparable, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf } from './measure.mjs';
 
 describe('memory parsers', () => {
   it('parses phys_footprint from footprint output', () => {
@@ -10,5 +10,73 @@ describe('memory parsers', () => {
   });
   it('parses Pss from smaps_rollup', () => {
     expect(parseSmapsRollup('Rss:   100 kB\nPss:   42 kB\nPss_Anon: 1 kB\n')).toBe(42 * 1024);
+  });
+});
+
+const proc = (pid, ppid, name, extra = {}) => ({ pid, ppid, bytes: 0, start: 0, name, ...extra });
+const WK = '/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent';
+
+describe('collectTree', () => {
+  it('walks children of the root', () => {
+    const procs = [proc(1, 0, 'launchd'), proc(10, 1, 'app'), proc(11, 10, 'child'), proc(12, 11, 'grandchild'), proc(20, 1, 'other')];
+    expect(collectTree(procs, 10, 'tauri', 'linux').map((p) => p.pid).sort()).toEqual([10, 11, 12]);
+  });
+  it('attributes WebKit helpers by responsible pid on macOS, not by start time', () => {
+    const procs = [
+      proc(10, 1, 'app'),
+      proc(30, 1, WK, { start: 5000, responsible: 10 }), // ours
+      proc(31, 1, WK, { start: 5000, responsible: 99 }), // another app, started during the run
+      proc(32, 1, WK, { start: 100 }), // no responsible pid known
+    ];
+    expect(collectTree(procs, 10, 'tauri', 'darwin').map((p) => p.pid).sort()).toEqual([10, 30]);
+  });
+  it('ignores WebKit helpers off macOS', () => {
+    const procs = [proc(10, 1, 'app'), proc(30, 1, WK, { responsible: 10 })];
+    expect(collectTree(procs, 10, 'tauri', 'linux').map((p) => p.pid)).toEqual([10]);
+  });
+});
+
+describe('parseResponsiblePid', () => {
+  it('reads the responsible pid', () => {
+    expect(parseResponsiblePid('x = y\n\tresponsible pid = 4242\n')).toBe(4242);
+    expect(parseResponsiblePid('nothing')).toBeUndefined();
+  });
+});
+
+describe('isComparable', () => {
+  const a = { os: 'macos', arch: 'arm64', buildMode: 'release' };
+  it('requires the same os, architecture and build mode', () => {
+    expect(isComparable(a, { ...a })).toBe(true);
+    expect(isComparable(a, { ...a, arch: 'x64' })).toBe(false);
+    expect(isComparable(a, { ...a, buildMode: 'debug' })).toBe(false);
+    expect(isComparable(a, { ...a, os: 'linux' })).toBe(false);
+  });
+  it('is false when either side lacks architecture or build mode', () => {
+    expect(isComparable(a, { os: 'macos' })).toBe(false);
+    expect(isComparable({ os: 'macos', arch: 'arm64' }, { os: 'macos', arch: 'arm64' })).toBe(false);
+  });
+});
+
+describe('peakOf', () => {
+  it('reports the peak and count of a series', () => {
+    expect(peakOf([5, 9, 7])).toEqual({ peak: 9, count: 3 });
+    expect(peakOf([])).toEqual({ peak: 0, count: 0 });
+  });
+});
+
+describe('parseCli', () => {
+  it('parses --command with arguments after --', () => {
+    const c = parseCli(['--command', '/bin/purana', '--', 'index', '--rebuild', '--world', 'w']);
+    expect(c).toMatchObject({ mode: 'command', command: '/bin/purana', args: ['index', '--rebuild', '--world', 'w'] });
+  });
+  it('parses the app modes', () => {
+    const base = ['--shell', 'tauri', '--app', 'a', '--installer', 'i', '--world', 'w', '--out', 'o'];
+    expect(parseCli(base).mode).toBe('app');
+    expect(parseCli([...base, '--peak']).peak).toBe(true);
+    expect(parseCli([...base, '--build', 'debug']).buildMode).toBe('debug');
+  });
+  it('rejects a missing option and a bad build mode', () => {
+    expect(() => parseCli(['--shell', 'tauri'])).toThrow(/Usage/);
+    expect(() => parseCli(['--shell', 'tauri', '--app', 'a', '--installer', 'i', '--world', 'w', '--out', 'o', '--build', 'fast'])).toThrow(/Usage/);
   });
 });

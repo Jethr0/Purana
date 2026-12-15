@@ -4,7 +4,8 @@
 // whole process tree's memory is sampled (idleMemoryBytes: macOS phys_footprint, Windows private working set,
 // Linux PSS; idleRssBytes: resident set). The idle run is repeated 3 times; the median launch is reported. Every run uses a FRESH copy of the pristine world.
 // Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file>
-//          --world <pristine dir> --out <file> [--contract]
+//          --world <pristine dir> --out <file> [--contract] [--peak] [--build release|debug]
+//        node spikes/measure/measure.mjs --command <executable> [--out <file>] -- <args...>   (headless peak memory)
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,8 +51,38 @@ export function listProcesses() {
   return out;
 }
 
-/** The root's process tree, plus (Tauri on macOS) launchd-spawned WebKit processes started at/after launch. */
-export function collectTree(procs, rootPid, shell, launchMs) {
+/**
+ * Responsible pid of a macOS process: the pid launchd holds as the one the process runs on behalf of.
+ * Source: `launchctl procinfo <pid>` prints a "responsible pid = N" line (the value of the kernel's
+ * responsibility attribution that Activity Monitor uses to group helpers under their app). WebKit's
+ * WebContent, Networking and GPU helpers are spawned by launchd, so their parent is launchd and only the
+ * responsible pid ties them to the app that asked for them.
+ * NOTE: the line format was written from the documented output and not yet checked against a live macOS
+ * process table; run it by hand on macOS (see the PR) before trusting a B4 number.
+ */
+export function parseResponsiblePid(text) {
+  const m = /responsible pid\s*=\s*(\d+)/i.exec(text);
+  return m ? Number(m[1]) : undefined;
+}
+
+const isWebKitHelper = (p) => /com\.apple\.WebKit\./.test(p.name);
+
+/** Adds `responsible` to WebKit helper rows on macOS; other rows and platforms are returned unchanged. */
+export function withResponsible(procs, platform = process.platform) {
+  if (platform !== 'darwin') return procs;
+  return procs.map((p) => {
+    if (!isWebKitHelper(p)) return p;
+    const r = spawnSync('launchctl', ['procinfo', String(p.pid)], { encoding: 'utf8' });
+    const responsible = parseResponsiblePid(r.stdout ?? '');
+    return responsible === undefined ? p : { ...p, responsible };
+  });
+}
+
+/**
+ * The root's process tree, plus (Tauri on macOS) WebKit helper processes whose responsible pid is in the tree.
+ * Helpers of other apps that started during the run are not counted; a helper with no known responsible pid is left out.
+ */
+export function collectTree(procs, rootPid, shell, platform = process.platform) {
   const byParent = new Map();
   for (const p of procs) byParent.set(p.ppid, [...(byParent.get(p.ppid) ?? []), p]);
   const picked = new Map();
@@ -63,13 +94,48 @@ export function collectTree(procs, rootPid, shell, launchMs) {
   const root = procs.find((p) => p.pid === rootPid);
   if (root) picked.set(root.pid, root);
   walk(rootPid);
-  if (process.platform === 'darwin' && shell === 'tauri') {
-    const since = Math.floor(launchMs / 1000) * 1000; // lstart has one-second resolution
-    for (const p of procs) if (/com\.apple\.WebKit\./.test(p.name) && p.start >= since) picked.set(p.pid, p);
+  if (platform === 'darwin' && shell === 'tauri') {
+    for (const p of procs) if (isWebKitHelper(p) && p.responsible !== undefined && picked.has(p.responsible)) picked.set(p.pid, p);
   }
   return [...picked.values()];
 }
 
+const snapshotTree = (rootPid, shell) => collectTree(withResponsible(listProcesses()), rootPid, shell);
+
+/** Two measurements compare only when OS, architecture and build mode (release or debug) all match and are known. */
+export function isComparable(a, b) {
+  return Boolean(a.os && a.arch && a.buildMode)
+    && a.os === b.os && a.arch === b.arch && a.buildMode === b.buildMode;
+}
+
+/** Peak of a series of total-memory samples (bytes). */
+export function peakOf(series) {
+  return { peak: series.length ? Math.max(...series) : 0, count: series.length };
+}
+
+const USAGE = 'Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file> --world <dir> --out <file> [--contract] [--peak] [--build release|debug]\n'
+  + '       node spikes/measure/measure.mjs --command <executable> [--out <file>] -- <args...>';
+
+/** @returns {{mode:'app'|'command', [k:string]:any}} Throws the usage text on bad input. */
+export function parseCli(argv) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        shell: { type: 'string' }, app: { type: 'string' }, installer: { type: 'string' },
+        world: { type: 'string' }, out: { type: 'string' }, contract: { type: 'boolean', default: false },
+        peak: { type: 'boolean', default: false }, build: { type: 'string', default: 'release' },
+        command: { type: 'string' },
+      },
+    });
+  } catch (e) { throw new Error(`${e.message}\n${USAGE}`, { cause: e }); }
+  const v = parsed.values;
+  if (v.command) return { mode: 'command', command: v.command, args: parsed.positionals, out: v.out };
+  if (v.shell !== 'tauri' || !v.app || !v.installer || !v.world || !v.out || !['release', 'debug'].includes(v.build)) throw new Error(USAGE);
+  return { mode: 'app', shell: v.shell, app: v.app, installer: v.installer, world: v.world, out: v.out, contract: v.contract, peak: v.peak, buildMode: v.build };
+}
 
 /**
  * The per-process "real" memory figure, in bytes, keyed by pid:
@@ -132,9 +198,9 @@ function freshWorld(pristine) {
   return { root, dir };
 }
 
-function launch(app, mode, world, outFile) {
+function launch(app, mode, world, outFile, extraEnv = {}) {
   const child = spawn(app, [], {
-    env: { ...process.env, PURANA_SPIKE_MODE: mode, PURANA_SPIKE_WORLD: world, PURANA_SPIKE_OUT: outFile },
+    env: { ...process.env, PURANA_SPIKE_MODE: mode, PURANA_SPIKE_WORLD: world, PURANA_SPIKE_OUT: outFile, ...extraEnv },
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: process.platform !== 'win32',
   });
@@ -158,7 +224,7 @@ async function runToExit(app, shell, mode, pristine, label) {
   try {
     const code = await Promise.race([run.exited, sleep(RUN_TIMEOUT_MS).then(() => 'timeout')]);
     if (code === 'timeout') {
-      killTree(run.child, collectTree(listProcesses(), run.child.pid, run.shell, run.launchMs).map((p) => p.pid));
+      killTree(run.child, snapshotTree(run.child.pid, run.shell).map((p) => p.pid));
       throw new Error(`${label}: timed out`); }
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (code === 2 || (report && report.error)) throw new Error(`${label}: app reported error: ${report?.error ?? run.stderrTail()}`);
@@ -185,7 +251,7 @@ async function sampleIdle(app, shell, pristine) {
     const samples = [];
     for (let i = 0; i < 3; i++) {
       if (i > 0) await sleep(2000);
-      const tree = collectTree(listProcesses(), run.child.pid, shell, run.launchMs);
+      const tree = snapshotTree(run.child.pid, shell);
       pids = tree.map((p) => p.pid);
       const priv = privateMemory(pids);
       const procs = tree.map((p) => ({ pid: p.pid, name: p.name, memoryBytes: priv.get(p.pid) ?? 0, rssBytes: p.bytes }));
@@ -208,19 +274,84 @@ async function sampleIdle(app, shell, pristine) {
   }
 }
 
+// ---------- peak memory ----------
+
+const PEAK_INTERVAL_MS = 100;
+
+/** Samples the process tree's summed private memory every 100 ms until `done()` is true; a failed read counts as 0 for that tick. */
+async function sampleSeries(rootPid, shell, done, active = () => true) {
+  const series = [];
+  let pids = [];
+  while (!(await done())) {
+    const t0 = Date.now();
+    if (active()) {
+      const tree = snapshotTree(rootPid, shell);
+      pids = tree.map((p) => p.pid);
+      const priv = privateMemory(pids);
+      series.push([...priv.values()].reduce((s, n) => s + n, 0));
+    }
+    await sleep(Math.max(0, PEAK_INTERVAL_MS - (Date.now() - t0)));
+  }
+  return { series, pids };
+}
+
+/**
+ * Scenario run with peak sampling. The app marks the span to measure by creating `rebuild-start` and
+ * `rebuild-end` in the directory named by PURANA_SPIKE_MARKER_DIR; samples are kept only between them.
+ */
+async function samplePeak(app, shell, pristine) {
+  const w = freshWorld(pristine);
+  const outFile = join(w.root, 'scenario.json');
+  const markers = join(w.root, 'markers');
+  mkdirSync(markers);
+  const run = launch(app, 'scenario', w.dir, outFile, { PURANA_SPIKE_MARKER_DIR: markers });
+  let pids = [];
+  try {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
+    const ended = () => existsSync(join(markers, 'rebuild-end'));
+    const started = () => existsSync(join(markers, 'rebuild-start'));
+    const r = await sampleSeries(run.child.pid, shell, async () => {
+      if (Date.now() > deadline) throw new Error('peak: rebuild-end marker never appeared');
+      if (run.child.exitCode !== null && !ended()) throw new Error(`peak: app exited before rebuild-end (${run.child.exitCode}): ${run.stderrTail()}`);
+      return ended();
+    }, () => started() && !ended());
+    pids = r.pids;
+    if (r.series.length === 0) throw new Error('peak: no samples between the markers');
+    return peakOf(r.series);
+  } finally {
+    killTree(run.child, pids);
+    await Promise.race([run.exited, sleep(5000)]);
+    rmSync(w.root, { recursive: true, force: true });
+  }
+}
+
+/** Runs a headless command and reports its peak tree memory, sampled every 100 ms until it exits. */
+async function measureCommand(exe, args) {
+  const child = spawn(exe, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: process.platform !== 'win32' });
+  let exitCode = null;
+  const exited = new Promise((res) => {
+    child.once('exit', (c) => { exitCode = c ?? -1; res(); });
+    child.once('error', () => { exitCode = -1; res(); });
+  });
+  const t0 = Date.now();
+  const { series } = await sampleSeries(child.pid, 'headless', async () => exitCode !== null);
+  await exited;
+  return { command: [exe, ...args], exitCode, wallMs: Date.now() - t0, peakMemoryBytes: peakOf(series).peak, peakSamples: series.length };
+}
+
 // ---------- main ----------
 
 async function main() {
-  const { values } = parseArgs({
-    options: {
-      shell: { type: 'string' }, app: { type: 'string' }, installer: { type: 'string' },
-      world: { type: 'string' }, out: { type: 'string' }, contract: { type: 'boolean', default: false },
-    },
-  });
-  if (values.shell !== 'tauri' || !values.app || !values.installer || !values.world || !values.out) {
-    console.error('Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file> --world <dir> --out <file> [--contract]');
-    process.exit(64);
+  let cli;
+  try { cli = parseCli(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(64); }
+  if (cli.mode === 'command') {
+    const r = await measureCommand(cli.command, cli.args);
+    const text = JSON.stringify({ os: OS, arch: process.arch, ...r }, null, 2) + '\n';
+    if (cli.out) { mkdirSync(dirname(resolve(cli.out)), { recursive: true }); writeFileSync(cli.out, text); }
+    console.log(text);
+    process.exit(r.exitCode === 0 ? 0 : 1);
   }
+  const values = cli;
   if (!OS) throw new Error(`unsupported platform ${process.platform}`);
   const shell = values.shell;
   const pristine = resolve(values.world);
@@ -245,11 +376,14 @@ async function main() {
   for (let i = 0; i < 3; i++) idleRuns.push(await sampleIdle(values.app, shell, pristine));
   const idle = [...idleRuns].sort((a, b) => a.idleMemoryBytes - b.idleMemoryBytes)[1]; // median launch
 
+  const peak = values.peak ? await samplePeak(values.app, shell, pristine) : undefined;
+
   const measurement = {
-    shell, os: OS,
+    shell, os: OS, arch: process.arch, buildMode: values.buildMode,
     installerBytes: statSync(values.installer).size,
     idleMemoryBytes: idle.idleMemoryBytes,
     idleRssBytes: idle.idleRssBytes,
+    ...(peak ? { peakMemoryBytes: peak.peak, peakSamples: peak.count } : {}),
     result,
     memoryBreakdown: idle.memoryBreakdown,
     idleRuns,
