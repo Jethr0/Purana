@@ -6,5 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks", "limits"] }
+serde_json = "1"
+thiserror.workspace = true
+
 [lints]
 workspace = true
