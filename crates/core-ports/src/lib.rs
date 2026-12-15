@@ -5,9 +5,13 @@
 
 mod error;
 mod interrupt;
+#[cfg(feature = "memory")]
+pub mod memory;
+mod platform;
 
 pub use error::{CoreError, DbCode, ExportCode, FsCode};
 pub use interrupt::{ConnId, InterruptHandle, InterruptRegistry};
+pub use platform::OsPlatform;
 
 /// A regular file in the world. `mtime_ms` is integer milliseconds (spec D-16 item 8, Q-21).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +56,12 @@ pub struct WatchGuard {
     _inner: Box<dyn std::any::Any + Send>,
 }
 
+impl std::fmt::Debug for WatchGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchGuard").finish_non_exhaustive()
+    }
+}
+
 impl WatchGuard {
     pub fn new(inner: Box<dyn std::any::Any + Send>) -> Self {
         Self { _inner: inner }
@@ -60,11 +70,8 @@ impl WatchGuard {
 
 pub trait Watcher: Send {
     /// `sink` is called from the watcher's own thread. Dropping the guard stops watching.
-    fn watch(
-        &self,
-        root: &str,
-        sink: Box<dyn Fn(FsEvent) + Send>,
-    ) -> Result<WatchGuard, CoreError>;
+    fn watch(&self, root: &str, sink: Box<dyn Fn(FsEvent) + Send>)
+    -> Result<WatchGuard, CoreError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +112,11 @@ pub struct QueryLimits {
 }
 
 impl QueryLimits {
-    pub const NONE: QueryLimits =
-        QueryLimits { timeout_ms: None, max_rows: None, max_bytes: None };
+    pub const NONE: QueryLimits = QueryLimits {
+        timeout_ms: None,
+        max_rows: None,
+        max_bytes: None,
+    };
 }
 
 pub trait Database: Send {

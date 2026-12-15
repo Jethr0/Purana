@@ -22,7 +22,10 @@ pub struct InterruptRegistry {
 
 impl InterruptRegistry {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { next: AtomicU64::new(1), handles: Mutex::new(HashMap::new()) })
+        Arc::new(Self {
+            next: AtomicU64::new(1),
+            handles: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn register(&self, handle: Box<dyn InterruptHandle>) -> ConnId {
