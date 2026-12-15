@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { assertHelperAttributed, collectTree, isComparable, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, withResponsible } from './measure.mjs';
+import { assertHelperAttributed, collectTree, isComparable, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, snapshotFrom, withResponsible } from './measure.mjs';
 
 describe('memory parsers', () => {
   it('parses phys_footprint from footprint output', () => {
@@ -61,11 +61,34 @@ describe('withResponsible', () => {
     expect(withResponsible(rows, 'linux', () => { throw new Error('no'); })).toBe(rows);
   });
   it('fails closed when launchctl exits non-zero (it needs root)', () => {
-    expect(() => withResponsible([helper], 'darwin', () => ({ status: 1, stdout: '', stderr: 'Must be root' }), new Map())).toThrow(/root/);
+    expect(() => withResponsible([helper], 'darwin', () => ({ status: 1, stdout: '', stderr: 'Must be root' }), new Map(), () => true)).toThrow(/root/);
   });
   it('fails closed when launchctl cannot start or prints no responsible pid', () => {
-    expect(() => withResponsible([helper], 'darwin', () => ({ error: new Error('ENOENT'), status: null, stdout: '' }), new Map())).toThrow(/root/);
+    expect(() => withResponsible([helper], 'darwin', () => ({ error: new Error('ENOENT'), status: null, stdout: '' }), new Map(), () => true)).toThrow(/root/);
     expect(() => withResponsible([helper], 'darwin', ok('nothing useful'), new Map())).toThrow(/responsible pid/);
+  });
+});
+
+describe('withResponsible extras', () => {
+  const helper = proc(30, 1, WK, { start: 7 });
+  it('skips a helper that exited between ps and launchctl', () => {
+    const rows = withResponsible([helper], 'darwin', () => ({ status: 1, stdout: '' }), new Map(), () => false);
+    expect(rows[0].responsible).toBeUndefined();
+  });
+  it('still throws when the helper is alive', () => {
+    expect(() => withResponsible([helper], 'darwin', () => ({ status: 1, stdout: '' }), new Map(), () => true)).toThrow(/root/);
+  });
+});
+
+describe('snapshotFrom', () => {
+  const rows = [proc(10, 1, 'app'), proc(30, 1, WK)];
+  it('never queries launchctl for a non-tauri shell', () => {
+    const run = () => { throw new Error('must not run'); };
+    expect(snapshotFrom(rows, 10, 'headless', true, 'darwin', run, new Map()).map((p) => p.pid)).toEqual([10]);
+  });
+  it('queries launchctl for the tauri shell', () => {
+    const run = () => ({ status: 0, stdout: 'responsible pid = 10' });
+    expect(snapshotFrom(rows, 10, 'tauri', true, 'darwin', run, new Map()).map((p) => p.pid).sort()).toEqual([10, 30]);
   });
 });
 
@@ -73,6 +96,7 @@ describe('assertHelperAttributed', () => {
   it('throws on macOS tauri when no WebKit helper is in the tree', () => {
     expect(() => assertHelperAttributed([proc(10, 1, 'app')], 'tauri', 'darwin')).toThrow(/WebKit/);
     expect(() => assertHelperAttributed([proc(10, 1, 'app'), proc(30, 1, WK)], 'tauri', 'darwin')).not.toThrow();
+    expect(() => assertHelperAttributed([proc(10, 1, 'app'), proc(31, 1, 'com.apple.WebKit.Networking')], 'tauri', 'darwin')).toThrow(/WebContent/);
   });
   it('does not apply to other platforms or shells', () => {
     expect(() => assertHelperAttributed([proc(10, 1, 'app')], 'tauri', 'linux')).not.toThrow();
@@ -81,16 +105,23 @@ describe('assertHelperAttributed', () => {
 });
 
 describe('isComparable', () => {
-  const a = { os: 'macos', arch: 'arm64', buildMode: 'release' };
+  const a = { os: 'macos', arch: 'arm64', buildMode: 'release', result: { entries: 10000 } };
   it('requires the same os, architecture and build mode', () => {
     expect(isComparable(a, { ...a })).toBe(true);
     expect(isComparable(a, { ...a, arch: 'x64' })).toBe(false);
     expect(isComparable(a, { ...a, buildMode: 'debug' })).toBe(false);
     expect(isComparable(a, { ...a, os: 'linux' })).toBe(false);
   });
+  it('requires the same world size', () => {
+    expect(isComparable(a, { ...a, result: { entries: 500 } })).toBe(false);
+  });
+  it('is false when entries are missing', () => {
+    expect(isComparable(a, { ...a, result: {} })).toBe(false);
+    expect(isComparable({ ...a, result: undefined }, { ...a, result: undefined })).toBe(false);
+  });
   it('is false when either side lacks architecture or build mode', () => {
     expect(isComparable(a, { os: 'macos' })).toBe(false);
-    expect(isComparable({ os: 'macos', arch: 'arm64' }, { os: 'macos', arch: 'arm64' })).toBe(false);
+    expect(isComparable({ os: 'macos', arch: 'arm64', result: a.result }, { os: 'macos', arch: 'arm64' })).toBe(false);
   });
 });
 
@@ -123,6 +154,12 @@ describe('parseCli', () => {
     expect(() => parseCli(mk('target\\release\\purana.exe', 'debug'))).toThrow(/release/);
     expect(() => parseCli(['--command', 'target/debug/purana', '--build', 'release', '--', 'x'])).toThrow(/debug/);
     expect(parseCli(mk('target/debug/purana', 'debug')).buildMode).toBe('debug');
+  });
+  it('checks the profile of triple and universal bundle paths', () => {
+    expect(() => parseCli(['--command', 'target/aarch64-apple-darwin/release/purana', '--build', 'debug', '--', 'x'])).toThrow(/release/);
+    expect(() => parseCli(['--command', 'target/universal-apple-darwin/release/bundle/macos/Purana.app/Contents/MacOS/purana', '--build', 'debug', '--', 'x'])).toThrow(/release/);
+    expect(() => parseCli(['--command', 'C:\\x\\Target\\x86_64-pc-windows-msvc\\Debug\\purana.exe', '--build', 'release', '--', 'x'])).toThrow(/debug/i);
+    expect(parseCli(['--command', 'target/aarch64-apple-darwin/release/purana', '--build', 'release', '--', 'x']).buildMode).toBe('release');
   });
   it('records the build mode in command mode', () => {
     expect(parseCli(['--command', '/bin/purana', '--build', 'release', '--', 'x']).buildMode).toBe('release');

@@ -9,7 +9,9 @@
 //          the child's stdout goes to stderr so stdout carries only the JSON)
 // Peak sampling (--peak) needs the app to create `rebuild-start` and `rebuild-end` in the directory named by the
 // PURANA_SPIKE_MARKER_DIR environment variable around the rebuild. On macOS, WebKit helpers are attributed by
-// responsible pid, which needs root (see parseResponsiblePid), so run the macOS measurement with sudo.
+// responsible pid, which needs root for `launchctl procinfo` (see parseResponsiblePid). Run the measurement as the
+// normal user and prime sudo first (`sudo -v`): only `sudo -n launchctl procinfo` runs as root, so the app under test,
+// its WebKit helpers, tmpdir and HOME are not root's. Running the whole script under sudo also works but measures a root app.
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -72,15 +74,26 @@ export function parseResponsiblePid(text) {
 
 const isWebKitHelper = (p) => /com\.apple\.WebKit\./.test(p.name);
 
-/** Adds `responsible` to WebKit helper rows on macOS; other rows and platforms are returned unchanged. */
 const responsibleCache = new Map();
 
+/** Runs launchctl as root: directly when already root, else through `sudo -n` (cached credential, never prompts). */
+function runLaunchctl(cmd, args, opts) {
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) return spawnSync('sudo', ['-n', cmd, ...args], opts);
+  return spawnSync(cmd, args, opts);
+}
+
+const pidAlive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+};
+
 /**
+ * Adds `responsible` to WebKit helper rows on macOS; other rows and platforms are returned unchanged.
+ * A helper that exited between `ps` and `launchctl` is skipped (it cannot be ours any more).
  * Fails closed: throws if launchctl cannot be run, exits non-zero (it needs root) or prints no responsible pid for
  * a WebKit helper, because dropping helpers would understate the app's memory. Results are cached per pid and
  * start time (`cache`) so each tick does not re-run launchctl for every helper on the machine.
  */
-export function withResponsible(procs, platform = process.platform, run = spawnSync, cache = responsibleCache) {
+export function withResponsible(procs, platform = process.platform, run = runLaunchctl, cache = responsibleCache, alive = pidAlive) {
   if (platform !== 'darwin') return procs;
   return procs.map((p) => {
     if (!isWebKitHelper(p)) return p;
@@ -88,6 +101,7 @@ export function withResponsible(procs, platform = process.platform, run = spawnS
     if (!cache.has(key)) {
       const r = run('launchctl', ['procinfo', String(p.pid)], { encoding: 'utf8' });
       if (r.error || r.status !== 0) {
+        if (!alive(p.pid)) return p;
         throw new Error(`launchctl procinfo ${p.pid} failed (${r.error?.message ?? `exit ${r.status}`}): this run needs root, or another source of the responsible pid. ${r.stderr ?? ''}`.trim());
       }
       const responsible = parseResponsiblePid(r.stdout ?? '');
@@ -122,24 +136,30 @@ export function collectTree(procs, rootPid, shell, platform = process.platform) 
 
 /** On macOS with the Tauri shell the tree must contain at least one WebKit helper, or the figure would leave out the web view. */
 export function assertHelperAttributed(tree, shell, platform = process.platform) {
-  if (platform === 'darwin' && shell === 'tauri' && !tree.some(isWebKitHelper)) {
-    throw new Error('no WebKit helper process is attributed to the app: the web view memory would be missing from the measurement');
+  if (platform === 'darwin' && shell === 'tauri' && !tree.some((p) => /com\.apple\.WebKit\.WebContent/.test(p.name))) {
+    throw new Error('no WebKit WebContent helper process is attributed to the app: the web view memory would be missing from the measurement');
   }
 }
 
-function snapshotTree(rootPid, shell, requireHelper = true) {
-  const tree = collectTree(withResponsible(listProcesses()), rootPid, shell);
-  if (requireHelper) assertHelperAttributed(tree, shell);
+/** Responsible pids are only needed to attribute WebKit helpers to the Tauri app, so other shells never query launchctl. */
+export function snapshotFrom(procs, rootPid, shell, requireHelper = true, platform = process.platform, run = runLaunchctl, cache = responsibleCache) {
+  const tree = collectTree(shell === 'tauri' ? withResponsible(procs, platform, run, cache) : procs, rootPid, shell, platform);
+  if (requireHelper) assertHelperAttributed(tree, shell, platform);
   return tree;
 }
 
+function snapshotTree(rootPid, shell, requireHelper = true) {
+  return snapshotFrom(listProcesses(), rootPid, shell, requireHelper);
+}
+
 /**
- * Two measurements compare only when OS, architecture and build mode (release or debug) all match and are known.
+ * Two measurements compare only when OS, architecture, build mode (release or debug) and world size (result.entries) all match and are known.
  * A record without arch or buildMode (the old docs/decisions/0002-desktop-shell-data/tauri.json) is never comparable.
  * B4 is the consumer: it must call this before setting any `comparable` flag.
  */
 export function isComparable(a, b) {
   return Boolean(a.os && a.arch && a.buildMode)
+    && a.result?.entries !== undefined && a.result.entries === b.result?.entries
     && a.os === b.os && a.arch === b.arch && a.buildMode === b.buildMode;
 }
 
@@ -154,8 +174,10 @@ const USAGE = 'Usage: node spikes/measure/measure.mjs --shell tauri --app <execu
 /** Refuses a build mode that contradicts the binary's path (a cargo target folder names its profile). */
 function checkBuildAgainstPath(exe, mode) {
   const p = exe.replace(/\\/g, '/');
-  const other = mode === 'release' ? 'debug' : 'release';
-  if (`/${p}`.includes(`/target/${other}/`)) throw new Error(`--build ${mode} but the binary path is under target/${other}/\n${USAGE}`);
+  // cargo puts --target builds under target/<triple>/<profile>/ and Tauri universal bundles under target/universal-apple-darwin/<profile>/
+  const m = /\/target\/(?:[^/]+\/)?(release|debug)\//i.exec(`/${p}`);
+  const found = m?.[1].toLowerCase();
+  if (found && found !== mode) throw new Error(`--build ${mode} but the binary path is under a ${found} target folder\n${USAGE}`);
 }
 
 /** @returns {{mode:'app'|'command', [k:string]:any}} Throws the usage text on bad input. */
@@ -272,7 +294,9 @@ async function runToExit(app, shell, mode, pristine, label) {
   try {
     const code = await Promise.race([run.exited, sleep(RUN_TIMEOUT_MS).then(() => 'timeout')]);
     if (code === 'timeout') {
-      killTree(run.child, snapshotTree(run.child.pid, run.shell, false).map((p) => p.pid));
+      let pids = [];
+      try { pids = snapshotTree(run.child.pid, run.shell, false).map((p) => p.pid); } catch { /* the process group kill below still runs */ }
+      killTree(run.child, pids);
       throw new Error(`${label}: timed out`); }
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (code === 2 || (report && report.error)) throw new Error(`${label}: app reported error: ${report?.error ?? run.stderrTail()}`);
@@ -326,11 +350,12 @@ async function sampleIdle(app, shell, pristine) {
 
 const PEAK_INTERVAL_MS = 100;
 
-/** Samples the process tree's summed private memory every 100 ms until `done()` is true; a failed read counts as 0 for that tick. */
+/** Samples the process tree's summed private memory every 100 ms until `done()` is true; a tick where a process's read failed is counted in `incomplete`. */
 async function sampleSeries(rootPid, shell, done, active = () => true) {
   const series = [];
   let pids = [];
   let activeMs = 0;
+  let incomplete = 0;
   while (!(await done())) {
     const t0 = Date.now();
     const isActive = active();
@@ -338,13 +363,14 @@ async function sampleSeries(rootPid, shell, done, active = () => true) {
       const tree = snapshotTree(rootPid, shell);
       pids = tree.map((p) => p.pid);
       const priv = privateMemory(pids);
+      if (priv.size < pids.length) incomplete++;
       series.push([...priv.values()].reduce((s, n) => s + n, 0));
     }
     await sleep(Math.max(0, PEAK_INTERVAL_MS - (Date.now() - t0)));
     if (isActive) activeMs += Date.now() - t0;
   }
   // The 100 ms target is not met where a tick is slow (PowerShell CIM queries, launchctl per helper): report what was achieved.
-  return { series, pids, meanIntervalMs: series.length ? round1(activeMs / series.length) : 0 };
+  return { series, pids, incomplete, meanIntervalMs: series.length ? round1(activeMs / series.length) : 0 };
 }
 
 /**
@@ -369,6 +395,11 @@ async function samplePeak(app, shell, pristine) {
     }, () => started() && !ended());
     pids = r.pids;
     if (r.series.length === 0) throw new Error('peak: no samples between the markers');
+    if (r.incomplete > 0) throw new Error(`peak: ${r.incomplete} sample(s) could not read every process's memory, so the peak may be too low`);
+    const code = await Promise.race([run.exited, sleep(60_000).then(() => 'timeout')]);
+    if (code !== 0) throw new Error(`peak: scenario run did not exit cleanly (${code}): ${run.stderrTail()}`);
+    const report = existsSync(outFile) ? readJson(outFile) : undefined;
+    if (!report || report.error) throw new Error(`peak: scenario reported ${report ? `error: ${report.error}` : 'no result'}`);
     return { ...peakOf(r.series), meanIntervalMs: r.meanIntervalMs };
   } finally {
     killTree(run.child, pids);
@@ -388,12 +419,18 @@ async function measureCommand(exe, args) {
     child.once('error', (e) => { spawnError = e.message; exitCode = -1; res(); });
   });
   const t0 = Date.now();
-  const { series, meanIntervalMs } = await sampleSeries(child.pid, 'headless', async () => exitCode !== null);
+  let sampled;
+  try {
+    sampled = await sampleSeries(child.pid, 'headless', async () => exitCode !== null);
+  } finally {
+    if (exitCode === null) killTree(child, []);
+  }
+  const { series, meanIntervalMs, incomplete } = sampled;
   await exited;
   const { peak } = peakOf(series);
   // A run that ended before the first useful sample, or never started, has no peak: fail rather than report 0.
   const failure = spawnError ?? (series.length === 0 || peak === 0 ? 'no memory sample was taken before the command exited' : undefined);
-  return { command: [exe, ...args], exitCode: failure ? (exitCode === 0 ? -1 : exitCode) : exitCode, wallMs: Date.now() - t0, peakMemoryBytes: peak, peakSamples: series.length, meanIntervalMs, ...(failure ? { error: failure } : {}) };
+  return { command: [exe, ...args], exitCode: failure ? (exitCode === 0 ? -1 : exitCode) : exitCode, wallMs: Date.now() - t0, peakMemoryBytes: peak, peakSamples: series.length, incompleteSamples: incomplete, meanIntervalMs, ...(failure ? { error: failure } : {}) };
 }
 
 // ---------- main ----------
