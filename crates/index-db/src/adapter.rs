@@ -136,6 +136,8 @@ impl DbConnection for IndexConnection {
     }
 
     fn run_many(&self, sql: &str, rows: &[Vec<Value>]) -> Result<u64, CoreError> {
+        // Empty rows succeed before the handle is touched, even on a read-only handle (TS
+        // ReadOnlyConnection.runMany always throws).
         if rows.is_empty() {
             return Ok(0);
         }

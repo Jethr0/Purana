@@ -277,6 +277,15 @@ fn parameters_and_value_kinds_round_trip<D: Database>(db: &D) {
         ]]
     );
     assert_eq!(rows.get(0, "s"), Some(&text("Shattered Coast")));
+    // An integral double must stay REAL (the REAL-binding porting rule).
+    let real = c
+        .all(
+            "SELECT typeof(?) AS t, ? AS v",
+            &[Value::Real(3.0), Value::Real(3.0)],
+            QueryLimits::NONE,
+        )
+        .unwrap();
+    assert_eq!(real.rows, vec![vec![text("real"), Value::Real(3.0)]]);
     let err = c
         .all("SELECT ?", &[Value::Blob(vec![1])], QueryLimits::NONE)
         .unwrap_err();
@@ -293,6 +302,7 @@ fn parameters_and_value_kinds_round_trip<D: Database>(db: &D) {
     c.close().unwrap();
 }
 
+/// If `interrupt_handle` regresses this check hangs instead of failing; a stuck CI job points here.
 fn interrupt_handle_stops_a_running_query_and_leaves_the_connection_usable<D: Database>(db: &D) {
     let c = db.open_memory().unwrap();
     let handle = c.interrupt_handle();
@@ -339,6 +349,13 @@ fn persistent_checks<D: Database>(make: &dyn Fn() -> (D, Guard)) {
         // TS: "readonly connections reject writes"
         let err = ro.run("INSERT INTO t VALUES (3)", &[]).unwrap_err();
         assert!(is_sql_error(&err), "{err:?}");
+        // TS: "caps rows at maxRows" on a read-only connection
+        let cte = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n < 5000) SELECT n FROM r";
+        let limits = QueryLimits {
+            max_rows: Some(1000),
+            ..QueryLimits::NONE
+        };
+        assert_eq!(ro.all(cte, &[], limits).unwrap().rows.len(), 1000);
         // TS: "runMany rejects on a readonly connection"
         let err = ro
             .run_many("INSERT INTO t VALUES (?)", &[vec![int(4)]])
@@ -366,5 +383,6 @@ fn persistent_checks<D: Database>(make: &dyn Fn() -> (D, Guard)) {
 
 fn readonly_open_of_missing_index_fails<D: Database>(make: &dyn Fn() -> (D, Guard)) {
     let (db, _guard) = make();
+    // Only `is_err()` here: C0 pins the code against the real adapter.
     assert!(db.open_index(Mode::ReadOnly).is_err());
 }

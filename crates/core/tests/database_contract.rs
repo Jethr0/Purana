@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Run with --all-features: without the feature this file compiles to zero tests.
 #![cfg(feature = "testing")]
 #![allow(
     clippy::disallowed_methods,
@@ -49,8 +50,8 @@ fn memory_database_read_write_opens_are_fresh_and_reset_is_a_no_op() {
 }
 
 #[test]
-fn times_out_a_runaway_query_within_timeout_plus_1s() {
-    // TS: "times out a runaway query within timeout + 1s". The TS bound is 3000 ms for a 2000 ms
+fn times_out_a_runaway_query_within_timeout_plus_3s() {
+    // TS: "times out a runaway query within timeout + 1s" (the name here says 3s, the bound used). The TS bound is 3000 ms for a 2000 ms
     // timeout; the extra 2 s here absorbs a loaded CI machine and still catches a timer that fires
     // many seconds late.
     let c = MemoryDatabase::new().open_memory().unwrap();
