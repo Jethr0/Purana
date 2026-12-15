@@ -1,0 +1,7 @@
+name: Culture
+version: 1
+folder: Cultures
+fields:
+  - key: region
+    kind: entry
+    label: Region

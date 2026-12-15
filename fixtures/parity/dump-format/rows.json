@@ -1,0 +1,51 @@
+[
+  { "master": ["table", "entries", "CREATE TABLE entries (id TEXT PRIMARY KEY, title TEXT NOT NULL)"] },
+  { "master": ["index", "sqlite_autoindex_entries_1", null] },
+  { "master": ["table", "fts_words_data", "CREATE TABLE 'fts_words_data'(id INTEGER PRIMARY KEY, block BLOB)"] },
+  { "master": ["table", "fts_trigram_idx", "CREATE TABLE 'fts_trigram_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"] },
+  { "master": ["table", "fts_words", "CREATE VIRTUAL TABLE fts_words USING fts5(title)"] },
+  { "master": ["view", "q_odd", "CREATE VIEW q_odd AS SELECT '\u0001\u007fé 🌊\\\"' AS s"] },
+  { "table": "meta", "cells": [["key", "text", "schema_version"], ["value", "text", "2"]] },
+  { "table": "entries", "cells": [
+      ["id", "text", "01JC9XA0000000000000000S7T"],
+      ["title", "text", "Saltmere \"North\" \\ Quay"],
+      ["template", "null", null],
+      ["template_version", "integer", "-9007199254740993"],
+      ["has_id", "integer", "1"] ] },
+  { "table": "entries", "cells": [
+      ["id", "text", "01JC9X4ZQ6M5B8T2R7W3N0KDYA"],
+      ["title", "text", ""],
+      ["template", "text", "npc"],
+      ["template_version", "integer", "2"],
+      ["has_id", "integer", "0"] ] },
+  { "table": "entries", "cells": [
+      ["id", "text", "01JC9X7B1VQ3H8E2D5K4M9TNPR"],
+      ["title", "text", "Tide \u0001 \u007f é   🌊 ～ \u001f"],
+      ["template", "text", "culture"],
+      ["template_version", "integer", "1"],
+      ["has_id", "integer", "1"] ] },
+  { "table": "assets", "cells": [["path", "text", "assets/a.webp"], ["media_type", "text", "image/webp"], ["sha256", "blob", "00ff10ab"]] },
+  { "table": "generators", "cells": [["id", "text", "g1"], ["key", "text", "k"], ["path", "text", "p"], ["def", "text", "{}"]] },
+  { "table": "templates", "cells": [["id", "text", "t-zero"], ["version", "real", -0.0], ["valid", "integer", "1"]] },
+  { "table": "templates", "cells": [["id", "text", "t-big"], ["version", "real", 1e21], ["valid", "integer", "0"]] },
+  { "table": "aliases", "cells": [["entry_id", "text", "b"], ["alias", "text", "zeta"]] },
+  { "table": "aliases", "cells": [["entry_id", "text", "a"], ["alias", "text", "yankee"]] },
+  { "table": "aliases", "cells": [["entry_id", "text", "b"], ["alias", "text", "alpha"]] },
+  { "table": "aliases", "cells": [["entry_id", "text", "a"], ["alias", "text", "xray"]] },
+  { "table": "tags", "cells": [["entry_id", "text", "a"], ["tag", "text", "trade"]] },
+  { "table": "problems", "cells": [
+      ["path", "text", "a.md"], ["code", "text", "link.unresolved"], ["severity", "text", "warning"],
+      ["message", "text", "left out always"], ["start_offset", "integer", "12"], ["data", "text", "{\"raw\":\"Nowhere\"}"] ] },
+  { "table": "problems", "cells": [
+      ["path", "text", "b.md"], ["code", "text", "frontmatter.invalid-yaml"], ["severity", "text", "error"],
+      ["message", "text", "left out always"], ["start_offset", "integer", "3"], ["data", "text", "{\"line\":2}"] ] },
+  { "table": "problems", "cells": [
+      ["path", "text", "purana.yaml"], ["code", "text", "settings.invalid"], ["severity", "text", "error"],
+      ["message", "text", "m"], ["start_offset", "null", null], ["data", "null", null] ] },
+  { "table": "problems", "cells": [
+      ["path", "text", "templates/x.yaml"], ["code", "text", "template.invalid"], ["severity", "text", "error"],
+      ["message", "text", "m"], ["start_offset", "integer", "0"], ["data", "text", "[]"] ] },
+  { "table": "fts_words", "cells": [
+      ["entry_id", "text", "01JC9XA0000000000000000S7T"], ["part", "text", "title"], ["block_ord", "null", null],
+      ["title", "text", "Saltmere"], ["aliases", "text", ""], ["body", "text", "café 🌊"], ["fields", "text", ""] ] }
+]

@@ -1,0 +1,20 @@
+[
+  {
+    "label": "edit-maren",
+    "op": "write",
+    "path": "People/Maren Vos.md",
+    "content": "---\nid: 01JC9X4ZQ6M5B8T2R7W3N0KDYA\ntemplate: npc\ntemplate_version: 2\nvisibility: [party]\naliases: [The Salt Widow]\ntags: [saltmere, merchant]\nportrait: assets/maren-vos.webp\nculture: 01JC9X7B1VQ3H8E2D5K4M9TNPR\nstatus: missing\nsecret_goal: Wants the lighthouse keys.\n---\n\nMaren runs the salt exchange in [[Saltmere]] and answers to [[Nowhere Yet]].\n"
+  },
+  {
+    "label": "add-place",
+    "op": "write",
+    "path": "Places/Harbour Wall.md",
+    "content": "---\nid: 01JC9XC0000000000000000HW1\nvisibility: everyone\ntags: [saltmere]\n---\n\nThe wall that shelters [[Saltmere]] from the tide.\n"
+  },
+  {
+    "label": "rename-place",
+    "op": "rename",
+    "path": "Places/Harbour Wall.md",
+    "to": "Places/Coast/Harbour Wall.md"
+  }
+]

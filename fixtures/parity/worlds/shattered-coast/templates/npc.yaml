@@ -1,0 +1,50 @@
+name: NPC
+version: 2
+folder: People
+icon: user
+portrait: portrait
+name_from: [culture]
+fields:
+  - key: portrait
+    kind: image
+    label: Portrait
+  - key: culture
+    kind: entry
+    label: Culture
+    targets: [culture]
+    relation: { label: Culture, inverse: People }
+  - key: status
+    kind: enum
+    label: Status
+    options: [alive, dead, missing]
+    default: alive
+  - key: age
+    kind: number
+    label: Age
+    min: 0
+    integer: true
+  - key: born
+    kind: date
+    label: Born
+  - key: allies
+    kind: list
+    label: Allies
+    of: { kind: entry, targets: [npc, faction] }
+    relation: { label: Allies, inverse: Allied with }
+  - key: secret_goal
+    kind: text
+    label: Secret goal
+    multiline: true
+    visibility: dm
+groups:
+  - label: Basics
+    fields: [status, age, born, culture]
+body: |
+  ## Appearance
+
+  ## Personality
+migrations:
+  - from: 1
+    to: 2
+    rename: { faction: allies }
+    convert: { allies: to_list }
