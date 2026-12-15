@@ -1,0 +1,23 @@
+{
+  "pairs": [
+    {"a":"～","b":"🌊","expected":1},
+    {"a":"🌊","b":"～","expected":-1},
+    {"a":"","b":"","expected":0},
+    {"a":"","b":"a","expected":-1},
+    {"a":"a","b":"","expected":1},
+    {"a":"a","b":"A","expected":1},
+    {"a":"ab","b":"a","expected":1},
+    {"a":"￿","b":"𐀀","expected":1},
+    {"a":"𐀀","b":"","expected":-1},
+    {"a":"􏿿","b":"￿","expected":-1},
+    {"a":"🌊","b":"🌋","expected":-1},
+    {"a":"🌊a","b":"🌊","expected":1},
+    {"a":"same","b":"same","expected":0}
+  ],
+  "lists": [
+    {"input":["🌊","～"],"expected":["🌊","～"]},
+    {"input":["b","B","a","A","","ab"],"expected":["","A","B","a","ab","b"]},
+    {"input":["Wave","wave","tide","Tide","","a","A","ab","a b","Ab","z","Z","🌊","～","🌊tide","～tide","","￿","𐀀","􏿿","é","é","Shattered Coast","shattered coast","𝄞","퟿","𠀀","あ","🌊🌊","x🌊","x～"],"expected":["","A","Ab","Shattered Coast","Tide","Wave","Z","a","a b","ab","é","shattered coast","tide","wave","x🌊","x～","z","é","あ","퟿","𐀀","𝄞","🌊","🌊tide","🌊🌊","𠀀","􏿿","","～","～tide","￿"]},
+    {"input":["x～","x🌊","🌊🌊","あ","𠀀","퟿","𝄞","shattered coast","Shattered Coast","é","é","􏿿","𐀀","￿","","～tide","🌊tide","～","🌊","Z","z","Ab","a b","ab","A","a","","Tide","tide","wave","Wave"],"expected":["","A","Ab","Shattered Coast","Tide","Wave","Z","a","a b","ab","é","shattered coast","tide","wave","x🌊","x～","z","é","あ","퟿","𐀀","𝄞","🌊","🌊tide","🌊🌊","𠀀","􏿿","","～","～tide","￿"]}
+  ]
+}
