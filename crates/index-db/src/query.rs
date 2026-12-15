@@ -713,11 +713,15 @@ mod tests {
         db.run(
             h,
             "INSERT INTO a(body) VALUES (?)",
-            &[json!("Café harbour")],
+            &[json!("Caf\u{e9} harbour")],
         )
         .unwrap();
-        db.run(h, "INSERT INTO b(body) VALUES (?)", &[json!("潮見の港町")])
-            .unwrap();
+        db.run(
+            h,
+            "INSERT INTO b(body) VALUES (?)",
+            &[json!("\u{6f6e}\u{898b}\u{306e}\u{6e2f}\u{753a}")],
+        )
+        .unwrap();
         let r = db
             .all(
                 h,
@@ -728,18 +732,21 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(r[0]["body"], json!("Café harbour"));
+        assert_eq!(r[0]["body"], json!("Caf\u{e9} harbour"));
         let r = db
             .all(
                 h,
-                "SELECT body FROM b WHERE b MATCH '見の港'",
+                "SELECT body FROM b WHERE b MATCH '\u{898b}\u{306e}\u{6e2f}'",
                 &[],
                 None,
                 None,
                 None,
             )
             .unwrap();
-        assert_eq!(r[0]["body"], json!("潮見の港町"));
+        assert_eq!(
+            r[0]["body"],
+            json!("\u{6f6e}\u{898b}\u{306e}\u{6e2f}\u{753a}")
+        );
     }
 
     #[test]
@@ -755,9 +762,13 @@ mod tests {
     fn like_finds_one_and_two_character_cjk_terms() {
         let (db, h) = mem();
         db.exec(h, "CREATE TABLE t(body TEXT)").unwrap();
-        db.run(h, "INSERT INTO t VALUES (?)", &[json!("潮見の港町")])
-            .unwrap();
-        for term in ["%港%", "%港町%"] {
+        db.run(
+            h,
+            "INSERT INTO t VALUES (?)",
+            &[json!("\u{6f6e}\u{898b}\u{306e}\u{6e2f}\u{753a}")],
+        )
+        .unwrap();
+        for term in ["%\u{6e2f}%", "%\u{6e2f}\u{753a}%"] {
             let r = db
                 .all(
                     h,
