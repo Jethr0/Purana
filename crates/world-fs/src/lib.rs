@@ -2,5 +2,13 @@
 #![forbid(unsafe_code)]
 
 pub mod change;
+pub mod error;
+pub mod name;
 pub mod read;
 pub mod scope;
+
+pub use error::FsError;
+pub use name::{
+    check_portable_name, is_reserved_index_path, is_reserved_or_prefix, validate_rel,
+    validate_rel_allow_empty,
+};
