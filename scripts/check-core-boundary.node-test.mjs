@@ -32,7 +32,13 @@ describe('canary list', () => {
     );
   });
   it('gives every canary a call that mentions its last path segments', () => {
-    for (const c of CANARIES) assert.ok(c.code.includes('std::'), c.path);
+    for (const c of CANARIES) {
+      const tail = c.path.split('::').slice(-2).join('::');
+      assert.ok(c.code.includes(tail), c.path);
+    }
+  });
+  it('marks std::fs::File as a type and the rest as methods', () => {
+    for (const c of CANARIES) assert.equal(c.kind, c.path === 'std::fs::File' ? 'type' : 'method', c.path);
   });
   it('lists the four dependency cases', () => {
     assert.deepEqual(
@@ -53,6 +59,11 @@ describe('judgeClippy', () => {
     const out = `error: use of a disallowed method \`std::fs::read\`\n  = note: ${REASON}`;
     assert.equal(judgeClippy(canary, { status: 101, output: out }).caught, true);
   });
+  it('rejects the echoed source line plus a disallowed type message for a method canary', () => {
+    const c = CANARIES.find((x) => x.path === 'std::process::Command::new');
+    const out = `error: use of a disallowed type \`std::process::Command\`\n  = note: ${REASON}\n  | ${c.code}`;
+    assert.equal(judgeClippy(c, { status: 101, output: out }).caught, false);
+  });
   it('rejects a clean pass', () => {
     assert.equal(judgeClippy(canary, { status: 0, output: '' }).caught, false);
   });
@@ -63,11 +74,16 @@ describe('judgeClippy', () => {
 });
 
 describe('judgeDeny', () => {
+  const out = 'error[banned]: crate \'rusqlite = 0.0.0\' is explicitly banned';
   it('matches the expectation', () => {
-    assert.equal(judgeDeny({ expectFail: true }, { status: 1 }), true);
-    assert.equal(judgeDeny({ expectFail: true }, { status: 0 }), false);
-    assert.equal(judgeDeny({ expectFail: false }, { status: 0 }), true);
-    assert.equal(judgeDeny({ expectFail: false }, { status: 1 }), false);
+    assert.equal(judgeDeny({ expectFail: true, dep: 'rusqlite' }, { status: 1, output: out }), true);
+    assert.equal(judgeDeny({ expectFail: true, dep: 'rusqlite' }, { status: 0, output: out }), false);
+    assert.equal(judgeDeny({ expectFail: false }, { status: 0, output: '' }), true);
+    assert.equal(judgeDeny({ expectFail: false }, { status: 1, output: '' }), false);
+  });
+  it('requires a refusal to name the banned crate', () => {
+    const broken = 'error: failed to parse manifest';
+    assert.equal(judgeDeny({ expectFail: true, dep: 'rusqlite' }, { status: 1, output: broken }), false);
   });
 });
 
@@ -104,5 +120,11 @@ describe('workspaceLints', () => {
     assert.ok(out.startsWith('[workspace.lints.rust]'));
     assert.ok(out.includes('b = 2'));
     assert.ok(!out.includes('members'));
+  });
+  it('stops at the first table that is not a lint table', () => {
+    const toml = '[workspace.lints.rust]\na = 1\n\n[profile.release]\nlto = true\n';
+    const out = workspaceLints(toml);
+    assert.ok(out.includes('a = 1'));
+    assert.ok(!out.includes('profile'));
   });
 });

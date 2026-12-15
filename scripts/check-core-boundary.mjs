@@ -5,10 +5,11 @@
 // Proves that purana-core's boundary checks (spec D-12 items 2 and 3) can fail. In a temporary
 // directory outside the repo it builds a one-crate workspace named purana-core, with a copy of
 // crates/core/clippy.toml and the root lint table, and for each canary writes a lib.rs with one
-// forbidden call: `cargo clippy -- -D warnings` must fail and print the D-12 reason text. A control
-// lib.rs with no call must pass. In a second temporary workspace with a copy of deny.toml, a
-// rusqlite dependency and a tauri dependency of purana-core must each make `cargo deny check bans`
-// fail, and a rusqlite dev-dependency must too, and an index-db dev-dependency must not. The dependencies are local stub crates, so the
+// forbidden call: `cargo clippy -- -D warnings` must fail, name that disallowed method or type
+// and print the D-12 reason text. A control lib.rs with no call must pass. In a second temporary
+// workspace with a copy of deny.toml, a rusqlite dependency, a tauri dependency and a rusqlite
+// dev-dependency of purana-core must each make `cargo deny check bans` fail and name the banned
+// crate, and an index-db dev-dependency must pass. The dependencies are local stub crates, so the
 // deny half needs no registry; a Cargo.toml with dependencies still needs cargo-deny installed.
 // Touches no repo file. Exit 1 if any canary passes or the control fails.
 //
@@ -29,17 +30,18 @@ export const REASON =
   'Core reaches the outside only through its traits; time and randomness come from Platform.';
 
 export const CANARIES = [
-  { path: 'std::fs::read', code: 'pub fn f() { let _ = std::fs::read("x"); }' },
-  { path: 'std::fs::write', code: 'pub fn f() { let _ = std::fs::write("x", "y"); }' },
-  { path: 'std::env::var', code: 'pub fn f() { let _ = std::env::var("X"); }' },
-  { path: 'std::time::SystemTime::now', code: 'pub fn f() { let _ = std::time::SystemTime::now(); }' },
-  { path: 'std::time::Instant::now', code: 'pub fn f() { let _ = std::time::Instant::now(); }' },
-  { path: 'std::process::Command::new', code: 'pub fn f() { let _ = std::process::Command::new("x"); }' },
+  { path: 'std::fs::read', kind: 'method', code: 'pub fn f() { let _ = std::fs::read("x"); }' },
+  { path: 'std::fs::write', kind: 'method', code: 'pub fn f() { let _ = std::fs::write("x", "y"); }' },
+  { path: 'std::env::var', kind: 'method', code: 'pub fn f() { let _ = std::env::var("X"); }' },
+  { path: 'std::time::SystemTime::now', kind: 'method', code: 'pub fn f() { let _ = std::time::SystemTime::now(); }' },
+  { path: 'std::time::Instant::now', kind: 'method', code: 'pub fn f() { let _ = std::time::Instant::now(); }' },
+  { path: 'std::process::Command::new', kind: 'method', code: 'pub fn f() { let _ = std::process::Command::new("x"); }' },
   {
     path: 'std::net::TcpStream::connect',
+    kind: 'method',
     code: 'pub fn f() { let _ = std::net::TcpStream::connect("127.0.0.1:1"); }',
   },
-  { path: 'std::fs::File', code: 'pub fn f(_file: Option<std::fs::File>) {}' },
+  { path: 'std::fs::File', kind: 'type', code: 'pub fn f(_file: Option<std::fs::File>) {}' },
 ];
 
 export const CONTROL = 'pub fn f() -> u32 {\n    1\n}\n';
@@ -47,21 +49,25 @@ export const CONTROL = 'pub fn f() -> u32 {\n    1\n}\n';
 export const DENY_CASES = [
   { name: 'rusqlite dependency', section: 'dependencies', dep: 'rusqlite', expectFail: true },
   { name: 'tauri dependency', section: 'dependencies', dep: 'tauri', expectFail: true },
-  // Verified with cargo-deny 0.22.0: deny.toml has no exclude-dev, so a direct rusqlite dev-dependency
-  // is refused too (stricter than the plan's guess). The dev-dependency the spec allows is index-db,
-  // whose own rusqlite dependency passes through the wrapper entry.
+  // Verified with cargo-deny 0.22.0: deny.toml has no exclude-dev, so a direct rusqlite
+  // dev-dependency is refused too (stricter than the plan's guess). The dev-dependency the spec
+  // allows is index-db, whose own rusqlite dependency passes through the wrapper entry.
   { name: 'rusqlite dev-dependency', section: 'dev-dependencies', dep: 'rusqlite', expectFail: true },
   { name: 'index-db dev-dependency', section: 'dev-dependencies', dep: 'index-db', expectFail: false },
 ];
 
-// A canary is caught when clippy fails and names both the disallowed path and the D-12 reason.
+// A canary is caught when clippy fails with the "disallowed <kind> `<path>`" message for exactly
+// this entry (the source line clippy echoes does not count) and the D-12 reason.
 export function judgeClippy(canary, { status, output }) {
-  const caught = status !== 0 && output.includes(canary.path) && output.includes(REASON);
+  const message = `use of a disallowed ${canary.kind} \`${canary.path}\``;
+  const caught = status !== 0 && output.includes(message) && output.includes(REASON);
   return { caught };
 }
 
-export function judgeDeny(testCase, { status }) {
-  return testCase.expectFail ? status !== 0 : status === 0;
+// A refusal counts only when the output names the banned crate, so a broken manifest is not one.
+export function judgeDeny(testCase, { status, output }) {
+  if (!testCase.expectFail) return status === 0;
+  return status !== 0 && output.includes('banned') && output.includes(testCase.dep);
 }
 
 // Removes the one line of a clippy.toml that lists exactly this path.
@@ -69,7 +75,9 @@ export function dropEntry(text, path) {
   const needle = `path = "${path}"`;
   const lines = text.split('\n');
   const kept = lines.filter((l) => !l.includes(needle));
-  if (kept.length === lines.length) throw new Error(`--drop: entry ${path} not found in clippy.toml`);
+  if (kept.length === lines.length) {
+    throw new Error(`--drop: entry ${path} not found in clippy.toml`);
+  }
   return kept.join('\n');
 }
 
@@ -80,7 +88,9 @@ export function parseArgs(argv) {
     if (argv[i] === '--drop') drop = argv[++i] ?? null;
     else if (root === null) root = argv[i];
   }
-  if (root === null) throw new Error('usage: node scripts/check-core-boundary.mjs <repo root> [--drop <path>]');
+  if (root === null) {
+    throw new Error('usage: node scripts/check-core-boundary.mjs <repo root> [--drop <path>]');
+  }
   return { root, drop };
 }
 
@@ -88,7 +98,12 @@ export function parseArgs(argv) {
 export function workspaceLints(toml) {
   const start = toml.indexOf('[workspace.lints');
   if (start < 0) throw new Error('no [workspace.lints] table in the root Cargo.toml');
-  return toml.slice(start);
+  const lines = [];
+  for (const line of toml.slice(start).split('\n')) {
+    if (/^\s*\[/.test(line) && !line.trim().startsWith('[workspace.lints')) break;
+    lines.push(line);
+  }
+  return lines.join('\n');
 }
 
 const HEADER = '# SPDX-License-Identifier: AGPL-3.0-or-later\n';
@@ -106,7 +121,8 @@ function clippyHalf(root, drop, tmp) {
   writeFileSync(
     join(dir, 'Cargo.toml'),
     `${HEADER}[package]\nname = "purana-core"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n\n` +
-      `[lib]\nname = "purana_core"\n\n[lints]\nworkspace = true\n\n[workspace]\nresolver = "3"\n\n${workspaceLints(rootToml)}`,
+      `[lib]\nname = "purana_core"\n\n[lints]\nworkspace = true\n\n[workspace]\nresolver = "3"\n\n` +
+      workspaceLints(rootToml),
   );
   let clippy = readFileSync(join(root, 'crates', 'core', 'clippy.toml'), 'utf8');
   if (drop) clippy = dropEntry(clippy, drop);
