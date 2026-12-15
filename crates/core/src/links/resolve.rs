@@ -27,7 +27,7 @@ pub enum Resolution {
 }
 
 /// Candidate lookup tables built once per world. Opaque: use `build_link_catalog`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct LinkCatalog {
     /// key (path without .md) to ids, sorted in UTF-16 order
     paths: IndexMap<String, Vec<String>>,

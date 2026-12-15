@@ -30,6 +30,8 @@ const entries: CatalogEntry[] = [
   { id: `${wave}1`, path: `Wave/${wave}Tide.md`, title: 'Tide', aliases: [] },
   { id: `${tilde}1`, path: `Wave/${tilde}Tide.md`, title: 'Tide', aliases: [] },
   { id: 'N', path: 'Notes/Spaced .md', title: 'Spaced', aliases: [] },
+  { id: `${wave}2`, path: 'X/Deep/Tide.md', title: 'Deep One', aliases: [] },
+  { id: `${tilde}2`, path: 'Y/Deep/Tide.md', title: 'Deep Two', aliases: [] },
   { id: 'D', path: 'Index.md', title: 'Index', aliases: ['A.\u0085B'] },
 ];
 const assets = [
@@ -42,16 +44,21 @@ const assets = [
   'assets/x.\u0085y',
   `assets/${wave}.png`,
   `assets/${tilde}.png`,
+  'assets/x.\ufeff',
+  'assets/x. ',
+  'assets/x.\u00a0',
+  'assets/x.\u3000',
+  'assets/x. y',
 ];
 
 const targets = [
   '', 'Saltmere', 'saltmere.md', 'Saltmere.MD', 'Saltmere.Md', 'Places/Saltmere', 'Places/Saltmere.mD',
   'Dr.Who', 'dr.who.md', 'Notes/Dr.Who', 'Mk.II', 'mk.ii',
   '\u212aelp', 'kelp', 'Kelp.MD', 'Ma\u017fk', 'mask', 'Tall.\u017f', 'tall.s',
-  'x.\ufeff', 'x.\u0085', `x.${wave}`, 'x.\u212a', 'x.\u017f', 'x. y', 'x.\u00a0', 'x.\u3000',
+  'x.\ufeff', 'x.\u0085', `x.${wave}`, 'x.\u212a', 'x.\u017f', 'x. y', 'x. ', 'x.\u00a0', 'x.\u3000',
   'a.b.c', 'a.', '.md', 'dir.d/name', 'dir.d/name.md', 'Spaced .md', 'Spaced ',
   'maren.webp', 'Maren.WEBP', 'sheet.pdf', 'dup.png', 'a/dup.png', '\u017f.png', 's.png', '\u212a.png', 'k.png',
-  'x.\u0085y', 'A.\u0085B', `${wave}.png`, `${tilde}.png`, 'Tide', `Wave/${wave}Tide`, 'Wave/Tide',
+  'x.\u0085y', 'A.\u0085B', `${wave}.png`, `${tilde}.png`, 'Deep/Tide', 'Tide', `Wave/${wave}Tide`, 'Wave/Tide',
   '../Index.md', './Index', '/Index.md', '../../Index.md', 'Places/../Index.md', '#', 'Index',
 ];
 const kinds = ['wikilink', 'embed', 'mdlink'] as const;
