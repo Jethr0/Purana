@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 //! Hardened SQLite layer. This part: the handle table, memory handles and the query surface.
 
+pub mod adapter;
 mod error;
 mod open;
 mod query;

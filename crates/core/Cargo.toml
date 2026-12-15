@@ -27,6 +27,7 @@ ryu-js.workspace = true
 tempfile.workspace = true
 proptest.workspace = true
 core-ports = { workspace = true, features = ["memory"] }
+index-db = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

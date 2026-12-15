@@ -1685,6 +1685,7 @@ dependencies = [
 name = "index-db"
 version = "0.0.0"
 dependencies = [
+ "core-ports",
  "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
@@ -2663,6 +2664,7 @@ dependencies = [
  "comrak",
  "core-ports",
  "globset",
+ "index-db",
  "indexmap 2.15.0",
  "proptest",
  "regex",
