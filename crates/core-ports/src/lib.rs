@@ -163,6 +163,6 @@ pub enum ImageKind {
 
 /// Declared only; the export plan supplies an implementation.
 pub trait ImageCodec: Send {
-    /// Export only. Drops all metadata (M1 §10.3).
+    /// Export only. Drops all metadata (M1 section 10.3).
     fn reencode(&self, data: &[u8], kind: ImageKind) -> Result<Vec<u8>, CoreError>;
 }
