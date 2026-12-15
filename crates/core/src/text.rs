@@ -12,8 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 /// U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. U+0085, U+180E and
 /// U+200B are not included. It uses `\x20` rather than a literal space so it stays correct under
 /// the `x` flag, and it must sit outside any `(?-u:...)` or `(?i-u:...)` group (it needs Unicode).
-pub const JS_SPACE_CLASS: &str =
-    r"[\x09-\x0D\x20\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
+pub const JS_SPACE_CLASS: &str = r"[\x09-\x0D\x20\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]";
 
 /// The first UTF-16 code unit of `c`.
 fn first_unit(c: char) -> u32 {
