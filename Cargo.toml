@@ -28,6 +28,8 @@ core-ports = { path = "crates/core-ports" }
 purana-core = { path = "crates/core" }
 world-fs = { path = "crates/world-fs" }
 index-db = { path = "crates/index-db" }
+cap-std = "=4.0.3"
+cap-fs-ext = "=4.0.3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid" # fall back to "deny" in purana-desktop only if Tauri macros need it (to verify)
