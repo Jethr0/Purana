@@ -46,7 +46,9 @@ fn io_err(e: &std::io::Error) -> FsError {
 
 /// Removes the Windows verbatim prefix (`\\?\C:\x` becomes `C:\x`, `\\?\UNC\h\s` becomes
 /// `\\h\s`) so that every path is compared in the same form. Works on the wide units, so a
-/// name that is not valid Unicode is handled too. No-op elsewhere.
+/// name that is not valid Unicode is handled too. No-op elsewhere. Prefix kinds it does not
+/// strip (`\\?\GLOBALROOT`, `\\?\Volume{...}`) stay verbatim, and `has_verbatim_prefix` is the
+/// fail-closed backstop that refuses them.
 fn normalise(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
@@ -163,10 +165,8 @@ impl WorldScope {
         home: Option<&Path>,
         refused: &[PathBuf],
     ) -> Result<WorldScope, FsError> {
-        if !root.is_absolute()
-            || home.is_some_and(|h| !h.is_absolute())
-            || refused.iter().any(|r| !r.is_absolute())
-        {
+        // A relative root is resolved against the working directory by `canonical_dir`.
+        if home.is_some_and(|h| !h.is_absolute()) || refused.iter().any(|r| !r.is_absolute()) {
             return Err(refuse());
         }
         let root_path = canonical_dir(root)?;
@@ -322,6 +322,11 @@ mod tests {
             let verbatim = PathBuf::from(format!("\\\\?\\{}", cfg.display()));
             let err = WorldScope::open(&world, None, &[verbatim]).err().unwrap();
             assert_eq!(err.code(), "fs.outside_world");
+            // A plain sibling root with a verbatim-form entry is accepted: stripping works and
+            // the verbatim guard does not refuse everything.
+            let sibling = dir(&b.join("sibling"));
+            let verbatim = PathBuf::from(format!("\\\\?\\{}", cfg.display()));
+            assert!(WorldScope::open(&sibling, None, &[verbatim]).is_ok());
         }
     }
 
@@ -354,12 +359,19 @@ mod tests {
     }
 
     #[test]
+    fn open_canonicalises_a_relative_root() {
+        // `src` exists under cargo's test working directory (the crate folder).
+        let scope = WorldScope::open(Path::new("src"), None, &[]).unwrap();
+        assert!(scope.root_path.is_absolute());
+        assert_eq!(scope.root_path, canonical_dir(Path::new("src")).unwrap());
+    }
+
+    #[test]
     fn open_refuses_relative_paths() {
         let (_t, b) = base();
         let world = dir(&b.join("world"));
         let rel = PathBuf::from("relative");
         for (root, home, refused) in [
-            (rel.clone(), None, vec![]),
             (world.clone(), Some(rel.clone()), vec![]),
             (world.clone(), None, vec![rel.clone()]),
         ] {
