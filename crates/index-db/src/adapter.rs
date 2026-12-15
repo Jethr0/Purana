@@ -136,6 +136,9 @@ impl DbConnection for IndexConnection {
     }
 
     fn run_many(&self, sql: &str, rows: &[Vec<Value>]) -> Result<u64, CoreError> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
         let rows = rows
             .iter()
             .map(|r| to_json_all(r))
@@ -152,8 +155,12 @@ impl DbConnection for IndexConnection {
                 sql,
                 &params,
                 limits.timeout_ms.map(u64::from),
-                limits.max_rows.map(|n| n as usize),
-                limits.max_bytes.map(|n| n as usize),
+                limits
+                    .max_rows
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                limits
+                    .max_bytes
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             )
             .map_err(core_err)?;
         let rows = set
@@ -179,7 +186,15 @@ impl DbConnection for IndexConnection {
         f: impl FnOnce(&Self) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
         self.db.begin(self.handle).map_err(core_err)?;
-        match f(self) {
+        // A panic in `f` unwinds through here: roll back so the connection is not left in BEGIN.
+        let mut guard = RollbackOnDrop {
+            db: &self.db,
+            handle: self.handle,
+            armed: true,
+        };
+        let out = f(self);
+        guard.armed = false;
+        match out {
             Ok(v) => match self.db.commit(self.handle) {
                 Ok(()) => Ok(v),
                 Err(e) => {
@@ -197,6 +212,20 @@ impl DbConnection for IndexConnection {
     fn close(self) -> Result<(), CoreError> {
         // `Drop` runs next and finds the handle gone, which it ignores.
         self.db.close(self.handle).map_err(core_err)
+    }
+}
+
+struct RollbackOnDrop<'a> {
+    db: &'a Arc<IndexDb>,
+    handle: HandleId,
+    armed: bool,
+}
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.db.rollback(self.handle);
+        }
     }
 }
 

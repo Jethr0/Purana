@@ -5,13 +5,17 @@
 //! trait. Every check runs on `open_memory`, so any adapter passes it. The checks that need a
 //! file on disk run only when `caps.persistent` is true (the real adapter on a temporary world).
 //! No check issues a PRAGMA, so a SQL authorizer cannot deny one. The WAL check (the `-wal` file
-//! exists after a write) needs the world folder, so the run that owns that folder does it.
+//! exists after a write) needs the world folder, which `Guard` hides and this crate may not touch.
+//! It is owned by C0: `crates/core-api/tests/contracts.rs` asserts that `.purana/index.sqlite-wal`
+//! exists after a write (TS: "uses WAL for file databases").
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     reason = "a contract suite reports a broken contract by panicking"
 )]
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use core_ports::{CoreError, Database, DbCode, DbConnection, Mode, QueryLimits, Value};
 
@@ -60,20 +64,30 @@ pub fn run_all<D: Database>(make: &dyn Fn() -> (D, Guard), caps: DatabaseCaps) {
     with(make, fts5_unicode61_and_trigram);
     // TS: "has JSON1"
     with(make, json1);
-    // TS: "times out a runaway query (no clock here: a missed timeout never returns)"
+    // TS: "times out a runaway query within timeout + 1s" (the elapsed bound is checked in
+    // tests/database_contract.rs: this crate has no clock)
     with(make, times_out_a_runaway_query);
     // TS: "caps rows at maxRows"
     with(make, caps_rows_at_max_rows);
     // TS: "transactions commit and roll back"
     with(make, transactions_commit_and_roll_back);
     // TS: "runMany inserts every row and sums changes"
-    with(make, run_many_sums_changes);
+    with(make, run_many_inserts_every_row_and_sums_changes);
     // TS: "runMany is all-or-nothing, also inside an outer transaction"
-    with(make, run_many_is_all_or_nothing);
+    with(
+        make,
+        run_many_is_all_or_nothing_also_inside_an_outer_transaction,
+    );
     // TS: "runMany rethrows the original error when its savepoint cleanup fails"
-    with(make, run_many_reports_the_original_error);
+    with(
+        make,
+        run_many_rethrows_the_original_error_when_its_savepoint_cleanup_fails,
+    );
     with(make, parameters_and_value_kinds_round_trip);
-    with(make, interrupt_handle_leaves_the_connection_usable);
+    with(
+        make,
+        interrupt_handle_stops_a_running_query_and_leaves_the_connection_usable,
+    );
     if caps.persistent {
         persistent_checks(make);
     }
@@ -183,7 +197,7 @@ fn transactions_commit_and_roll_back<D: Database>(db: &D) {
     c.close().unwrap();
 }
 
-fn run_many_sums_changes<D: Database>(db: &D) {
+fn run_many_inserts_every_row_and_sums_changes<D: Database>(db: &D) {
     let c = db.open_memory().unwrap();
     c.exec("CREATE TABLE t (a INTEGER, b TEXT)").unwrap();
     let rows: Vec<Vec<Value>> = (0..1000)
@@ -197,7 +211,7 @@ fn run_many_sums_changes<D: Database>(db: &D) {
     c.close().unwrap();
 }
 
-fn run_many_is_all_or_nothing<D: Database>(db: &D) {
+fn run_many_is_all_or_nothing_also_inside_an_outer_transaction<D: Database>(db: &D) {
     let c = db.open_memory().unwrap();
     c.exec("CREATE TABLE u (a INTEGER UNIQUE)").unwrap();
     let err = c
@@ -223,7 +237,7 @@ fn run_many_is_all_or_nothing<D: Database>(db: &D) {
     c.close().unwrap();
 }
 
-fn run_many_reports_the_original_error<D: Database>(db: &D) {
+fn run_many_rethrows_the_original_error_when_its_savepoint_cleanup_fails<D: Database>(db: &D) {
     let c = db.open_memory().unwrap();
     c.exec("CREATE TABLE v (a INTEGER)").unwrap();
     // RAISE(ROLLBACK) ends the whole transaction, so the savepoint cleanup fails afterwards.
@@ -279,11 +293,34 @@ fn parameters_and_value_kinds_round_trip<D: Database>(db: &D) {
     c.close().unwrap();
 }
 
-fn interrupt_handle_leaves_the_connection_usable<D: Database>(db: &D) {
+fn interrupt_handle_stops_a_running_query_and_leaves_the_connection_usable<D: Database>(db: &D) {
     let c = db.open_memory().unwrap();
     let handle = c.interrupt_handle();
-    handle.interrupt();
-    assert_eq!(first(&c, "SELECT 1"), int(1));
+    let done = AtomicBool::new(false);
+    // Another thread interrupts until the runaway query ends, so no clock is needed and a working
+    // handle cannot hang the check.
+    let err = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                handle.interrupt();
+                std::thread::yield_now();
+            }
+        });
+        let r = c.all(RECURSIVE_FOREVER, &[], QueryLimits::NONE);
+        done.store(true, Ordering::SeqCst);
+        r.unwrap_err()
+    });
+    assert!(
+        matches!(
+            err,
+            CoreError::Db {
+                code: DbCode::Sql,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(first(&c, "SELECT 1"), int(1), "usable after an interrupt");
     c.close().unwrap();
 }
 
@@ -322,7 +359,8 @@ fn persistent_checks<D: Database>(make: &dyn Fn() -> (D, Guard)) {
         );
         fresh.close().unwrap();
     }
-    // Maps from: "rejects a readonly open of an unopenable file instead of hanging".
+    // TS: "rejects a readonly open of an unopenable file instead of hanging" (the missing file;
+    // C0 adds the garbage file with a real folder and pins the code).
     readonly_open_of_missing_index_fails(make);
 }
 
