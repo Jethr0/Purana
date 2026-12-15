@@ -32,15 +32,16 @@ confidence-threshold = 0.9
 exceptions = [
     # Linux build-time only (system-deps -> cfg-expr for the GTK -sys crates); the LLVM exception is permissive.
     { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
-    # Windows only (cap-std -> winx); Apache-2.0 plus the LLVM exception, which only adds permissions.
+    # Windows only (cap-std -> cap-primitives -> winx); Apache-2.0 plus the LLVM exception, which only adds permissions.
     { crate = "winx", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 
 # finl_unicode (via comrak) declares Unicode-DFS-2016 in its metadata, but the licence file it
-# ships is the Unicode License V3 (Unicode-3.0, allowed above). The hash pins that exact file:
-# if a later version changes it, this clarification stops applying and the check fails again.
+# ships is the Unicode License V3 (Unicode-3.0, allowed above). The clarification is pinned to
+# the reviewed version and the hash pins that file: a new version, or a changed file, makes the
+# check fail until someone re-reviews it.
 [[licenses.clarify]]
-crate = "finl_unicode"
+crate = "finl_unicode@1.5.1"
 expression = "(MIT OR Apache-2.0) AND Unicode-3.0"
 license-files = [{ path = "LICENSE-UNICODE", hash = 0x3475d800 }]
 
