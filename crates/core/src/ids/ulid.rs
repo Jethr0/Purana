@@ -67,6 +67,8 @@ impl UlidFactory {
     /// The next ULID. The clock never goes backwards here. When the random part overflows within
     /// one millisecond the result is `CoreError::Io`.
     pub fn next(&mut self, platform: &impl Platform) -> Result<String, CoreError> {
+        // A negative clock reading is not supported (it is unreachable with real clocks); it is
+        // clamped to the last time, which starts at -1.
         let now = platform.now_ms().max(self.last_time);
         if now == self.last_time {
             let mut i = 9;
@@ -74,6 +76,8 @@ impl UlidFactory {
                 if self.last_random[i] == 255 {
                     self.last_random[i] = 0;
                     if i == 0 {
+                        // Same as the TypeScript: the bytes stay zeroed, so the next call in this
+                        // millisecond restarts low. Intentional parity.
                         return Err(CoreError::Io {
                             detail: "ULID random part overflow within one millisecond".to_string(),
                         });

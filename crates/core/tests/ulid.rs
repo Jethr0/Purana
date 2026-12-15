@@ -69,18 +69,11 @@ fn is_ulid_enforces_the_128_bit_limit_and_length() {
 
 #[test]
 fn matches_the_typescript_encoding_for_a_known_time() {
-    // 1_762_400_000_000 ms, first ten characters, computed by encodeTime.
+    // 1_762_400_000_000 ms is 01K9BKKP00 in Crockford base 32.
     let p = platform();
     let mut f = UlidFactory::new();
     let id = f.next(&p).unwrap_or_default();
-    let mut n: u64 = 1_762_400_000_000;
-    let mut want = Vec::new();
-    for _ in 0..10 {
-        want.push(ALPHABET.as_bytes()[(n % 32) as usize]);
-        n /= 32;
-    }
-    want.reverse();
-    assert_eq!(&id[..10], String::from_utf8(want).unwrap_or_default());
+    assert_eq!(&id[..10], "01K9BKKP00");
 }
 
 #[test]

@@ -11,7 +11,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// What the store under test can do that the checks depend on.
 #[derive(Debug, Clone, Copy)]
 pub struct FileStoreCaps {
-    /// The store behaves like a case-insensitive, case-preserving file system.
+    /// The store behaves like a case-insensitive, case-preserving file system. Reserved for the
+    /// real world-fs store: no check reads it yet.
     pub case_insensitive_fs: bool,
     /// The store keeps real directories, so a path can run through a file.
     pub has_real_dirs: bool,
@@ -39,6 +40,18 @@ pub const CHECKS: &[&str] = &[
 
 type Seeds = Vec<(String, Vec<u8>)>;
 type Make<'a, S> = &'a dyn Fn(Seeds) -> (S, Guard);
+/// The store and the guard. Fields drop in order, so the store goes first and the guard (a temp
+/// dir for a real world) outlives it.
+struct Fixture<S> {
+    store: S,
+    _guard: Guard,
+}
+
+fn fresh<S: FileStore>(make: Make<'_, S>, s: Seeds) -> Fixture<S> {
+    let (store, _guard) = make(s);
+    Fixture { store, _guard }
+}
+
 type Check<S> = fn(Make<'_, S>, FileStoreCaps);
 
 fn seeds(files: &[(&str, &str)]) -> Seeds {
@@ -123,30 +136,33 @@ fn lists_files_recursively_with_posix_paths_and_sizes<S: FileStore>(
     make: Make<'_, S>,
     _caps: FileStoreCaps,
 ) {
-    let (store, _guard) = make(seeds(&[
-        ("a.md", "hello"),
-        ("dir/b.md", "xy"),
-        ("dir/sub/c.md", ""),
-    ]));
-    let all = listed(&store, "");
+    let fx = fresh(
+        make,
+        seeds(&[("a.md", "hello"), ("dir/b.md", "xy"), ("dir/sub/c.md", "")]),
+    );
+    let store = &fx.store;
+    let all = listed(store, "");
     let got: Vec<(&str, u64)> = all.iter().map(|f| (f.path.as_str(), f.size)).collect();
     assert_eq!(got, [("a.md", 5), ("dir/b.md", 2), ("dir/sub/c.md", 0)]);
-    assert_eq!(paths(&store, "dir"), ["dir/b.md", "dir/sub/c.md"]);
+    assert_eq!(paths(store, "dir"), ["dir/b.md", "dir/sub/c.md"]);
 }
 
 fn does_not_list_directories<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[("dir/sub/c.md", "x")]));
+    let fx = fresh(make, seeds(&[("dir/sub/c.md", "x")]));
+    let store = &fx.store;
     must(store.mkdirp("empty/nested"), "mkdirp");
-    assert_eq!(paths(&store, ""), ["dir/sub/c.md"]);
+    assert_eq!(paths(store, ""), ["dir/sub/c.md"]);
 }
 
 fn reads_file_content<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[("a.md", "hello")]));
-    assert_eq!(text(&store, "a.md"), "hello");
+    let fx = fresh(make, seeds(&[("a.md", "hello")]));
+    let store = &fx.store;
+    assert_eq!(text(store, "a.md"), "hello");
 }
 
 fn read_of_a_missing_path_is_not_found<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(Vec::new());
+    let fx = fresh(make, Vec::new());
+    let store = &fx.store;
     assert_not_found(store.read("nope/x.md"), "nope/x.md");
 }
 
@@ -154,47 +170,53 @@ fn write_atomic_creates_a_new_file_in_an_existing_directory_and_replaces_content
     make: Make<'_, S>,
     _caps: FileStoreCaps,
 ) {
-    let (store, _guard) = make(Vec::new());
+    let fx = fresh(make, Vec::new());
+    let store = &fx.store;
     must(store.mkdirp("d"), "mkdirp");
     must(store.write_atomic("d/n.md", b"one"), "write");
-    assert_eq!(text(&store, "d/n.md"), "one");
+    assert_eq!(text(store, "d/n.md"), "one");
     must(store.write_atomic("d/n.md", b"two!"), "write");
-    assert_eq!(text(&store, "d/n.md"), "two!");
+    assert_eq!(text(store, "d/n.md"), "two!");
     assert_eq!(must(store.stat("d/n.md"), "stat").map(|f| f.size), Some(4));
 }
 
 fn leaves_no_temp_files_after_write_atomic<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(Vec::new());
+    let fx = fresh(make, Vec::new());
+    let store = &fx.store;
     must(store.mkdirp("d"), "mkdirp");
     must(store.write_atomic("d/n.md", b"one"), "write");
     must(store.write_atomic("d/n.md", b"two"), "write");
-    let all = paths(&store, "");
+    let all = paths(store, "");
     assert_eq!(all, ["d/n.md"]);
     assert!(!all.iter().any(|p| p.contains(".purana-tmp-")));
 }
 
 fn rename_moves_a_file<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[("a.md", "hi")]));
+    let fx = fresh(make, seeds(&[("a.md", "hi")]));
+    let store = &fx.store;
     must(store.mkdirp("d"), "mkdirp");
     must(store.rename("a.md", "d/b.md"), "rename");
     assert_eq!(must(store.stat("a.md"), "stat"), None);
-    assert_eq!(text(&store, "d/b.md"), "hi");
+    assert_eq!(text(store, "d/b.md"), "hi");
 }
 
 fn rename_of_a_missing_path_is_not_found<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(Vec::new());
+    let fx = fresh(make, Vec::new());
+    let store = &fx.store;
     assert_not_found(store.rename("gone.md", "x.md"), "gone.md");
 }
 
 fn remove_deletes_a_file<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[("a.md", "hi")]));
+    let fx = fresh(make, seeds(&[("a.md", "hi")]));
+    let store = &fx.store;
     must(store.remove("a.md"), "remove");
     assert_eq!(must(store.stat("a.md"), "stat"), None);
-    assert!(listed(&store, "").is_empty());
+    assert!(listed(store, "").is_empty());
 }
 
 fn remove_of_a_missing_path_is_not_found<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(Vec::new());
+    let fx = fresh(make, Vec::new());
+    let store = &fx.store;
     assert_not_found(store.remove("gone.md"), "gone.md");
 }
 
@@ -202,7 +224,8 @@ fn stat_returns_info_for_files_and_none_for_missing_paths<S: FileStore>(
     make: Make<'_, S>,
     _caps: FileStoreCaps,
 ) {
-    let (store, _guard) = make(seeds(&[("a/b.md", "abc")]));
+    let fx = fresh(make, seeds(&[("a/b.md", "abc")]));
+    let store = &fx.store;
     let info = must(store.stat("a/b.md"), "stat");
     assert_eq!(info.as_ref().map(|f| f.path.as_str()), Some("a/b.md"));
     assert_eq!(info.as_ref().map(|f| f.size), Some(3));
@@ -210,7 +233,8 @@ fn stat_returns_info_for_files_and_none_for_missing_paths<S: FileStore>(
 }
 
 fn stat_and_read_are_case_exact<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[("People/Maren Vos.md", "m")]));
+    let fx = fresh(make, seeds(&[("People/Maren Vos.md", "m")]));
+    let store = &fx.store;
     assert_eq!(must(store.stat("People/maren vos.md"), "stat"), None);
     assert_eq!(must(store.stat("People/MAREN VOS.md"), "stat"), None);
     assert_not_found(store.read("People/maren vos.md"), "People/maren vos.md");
@@ -220,53 +244,67 @@ fn stat_and_read_are_case_exact<S: FileStore>(make: Make<'_, S>, _caps: FileStor
         Some("People/Maren Vos.md")
     );
     assert_eq!(info.as_ref().map(|f| f.size), Some(1));
-    assert_eq!(text(&store, "People/Maren Vos.md"), "m");
+    assert_eq!(text(store, "People/Maren Vos.md"), "m");
 }
 
 fn a_case_only_rename_leaves_exactly_the_new_name<S: FileStore>(
     make: Make<'_, S>,
     _caps: FileStoreCaps,
 ) {
-    let (store, _guard) = make(seeds(&[("People/maren vos.md", "m")]));
+    let fx = fresh(make, seeds(&[("People/maren vos.md", "m")]));
+    let store = &fx.store;
     must(
         store.rename("People/maren vos.md", "People/Maren Vos.md"),
         "rename",
     );
-    assert_eq!(paths(&store, ""), ["People/Maren Vos.md"]);
+    assert_eq!(paths(store, ""), ["People/Maren Vos.md"]);
     assert_eq!(must(store.stat("People/maren vos.md"), "stat"), None);
-    assert!(must(store.stat("People/Maren Vos.md"), "stat").is_some());
+    assert_eq!(
+        must(store.stat("People/Maren Vos.md"), "stat").map(|f| f.path),
+        Some("People/Maren Vos.md".to_string())
+    );
     assert_not_found(store.read("People/maren vos.md"), "People/maren vos.md");
 }
 
 fn round_trips_non_ascii_names<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[
-        ("Places/\u{6f6e}\u{898b}.md", "umi"),
-        ("Caf\u{e9}.md", "au lait"),
-    ]));
-    let mut got = paths(&store, "");
-    got.sort();
-    let mut want = vec![
-        "Caf\u{e9}.md".to_string(),
-        "Places/\u{6f6e}\u{898b}.md".to_string(),
-    ];
-    want.sort();
-    assert_eq!(got, want);
-    assert_eq!(text(&store, "Places/\u{6f6e}\u{898b}.md"), "umi");
-    assert_eq!(text(&store, "Caf\u{e9}.md"), "au lait");
+    let fx = fresh(
+        make,
+        seeds(&[
+            ("Places/\u{6f6e}\u{898b}.md", "umi"),
+            ("Caf\u{e9}.md", "au lait"),
+        ]),
+    );
+    let store = &fx.store;
+    // Both names are in the BMP, so the documented order is the code-point order here.
+    assert_eq!(
+        paths(store, ""),
+        ["Caf\u{e9}.md", "Places/\u{6f6e}\u{898b}.md"]
+    );
+    assert_eq!(text(store, "Places/\u{6f6e}\u{898b}.md"), "umi");
+    assert_eq!(text(store, "Caf\u{e9}.md"), "au lait");
 }
 
 /// U+1F30A is two UTF-16 units starting at 0xD83C, so it sorts before U+FF5E; `str` order puts it after.
 fn list_order_is_utf16_with_a_non_bmp_name<S: FileStore>(make: Make<'_, S>, _caps: FileStoreCaps) {
-    let (store, _guard) = make(seeds(&[
-        ("\u{ff5e}.md", "a"),
-        ("a.md", "b"),
-        ("\u{1f30a}.md", "c"),
-        ("d/\u{ff5e}.md", "d"),
-        ("d/\u{1f30a}.md", "e"),
-    ]));
+    let fx = fresh(
+        make,
+        seeds(&[
+            ("\u{ff5e}.md", "a"),
+            ("a.md", "b"),
+            ("\u{1f30a}.md", "c"),
+            ("d/\u{ff5e}.md", "d"),
+            ("d/\u{1f30a}.md", "e"),
+            // Depth-first per folder, not whole-path order: '-' (0x2D) sorts before '/' (0x2F).
+            ("a-b.md", "f"),
+            ("a/x.md", "g"),
+        ]),
+    );
+    let store = &fx.store;
     assert_eq!(
-        paths(&store, ""),
+        paths(store, ""),
         [
+            "a/x.md",
+            "a-b.md",
             "a.md",
             "d/\u{1f30a}.md",
             "d/\u{ff5e}.md",
@@ -280,6 +318,7 @@ fn stat_through_a_non_directory_ancestor_is_none<S: FileStore>(
     make: Make<'_, S>,
     _caps: FileStoreCaps,
 ) {
-    let (store, _guard) = make(seeds(&[("a.md", "x")]));
+    let fx = fresh(make, seeds(&[("a.md", "x")]));
+    let store = &fx.store;
     assert_eq!(must(store.stat("a.md/b.md"), "stat"), None);
 }
