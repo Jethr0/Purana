@@ -1,0 +1,30 @@
+{"name":"null","json":"null","string":"null"}
+{"name":"true_false","json":"[true,false]","string":"true,false"}
+{"name":"empty_containers","json":"{\"a\":[],\"b\":{},\"c\":\"\"}","string":"[object Object]"}
+{"name":"integer_like_keys_first","json":"{\"1\":5,\"2\":4,\"10\":2,\"4294967294\":8,\"b\":1,\"a\":3,\"01\":6,\"-1\":7,\"4294967295\":9,\"1.5\":10,\"\":11}","string":"[object Object]"}
+{"name":"nested","json":"{\"world\":\"The Shattered Coast\",\"places\":[{\"name\":\"Saltmarch\",\"tags\":[\"port\",\"trade\"],\"size\":{\"w\":12,\"h\":7}},[1,[2,[3,[]]]],null],\"z\":{\"y\":{\"x\":{}}}}","string":"[object Object]"}
+{"name":"duplicate_keys_last_wins","json":"{\"a\":3,\"b\":2}","string":"[object Object]"}
+{"name":"control_characters","json":"\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"","string":"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"}
+{"name":"control_characters_in_key","json":"{\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\":1}","string":"[object Object]"}
+{"name":"escapes","json":"\"quote \\\" backslash \\\\ slash / tab \\t newline \\n cr \\r bs \\b ff \\f del \"","string":"quote \" backslash \\ slash / tab \t newline \n cr \r bs \b ff \f del "}
+{"name":"line_and_paragraph_separators","json":"\"a b c\"","string":"a b c"}
+{"name":"non_bmp_and_non_ascii","json":"\"wave 🌊 café 漢字 ﻿ ￿\"","string":"wave 🌊 café 漢字 ﻿ ￿"}
+{"name":"negative_zero","json":"0","string":"0"}
+{"name":"zero_forms","json":"[0,0,0,0,0,0]","string":"0,0,0,0,0,0"}
+{"name":"exponent_1e21","json":"1e+21","string":"1e+21"}
+{"name":"below_1e21","json":"100000000000000000000","string":"100000000000000000000"}
+{"name":"exponent_1e_minus_7","json":"1e-7","string":"1e-7"}
+{"name":"one_e_minus_6","json":"0.000001","string":"0.000001"}
+{"name":"sum_0_1_0_2","json":"0.30000000000000004","string":"0.30000000000000004"}
+{"name":"denormal_min","json":"5e-324","string":"5e-324"}
+{"name":"max_double","json":"1.7976931348623157e+308","string":"1.7976931348623157e+308"}
+{"name":"beyond_2_pow_53","json":"9007199254740992","string":"9007199254740992"}
+{"name":"integers","json":"[1,-1,42,4294967296,-4294967297,123456789012345680000]","string":"1,-1,42,4294967296,-4294967297,123456789012345680000"}
+{"name":"fractions","json":"[0.5,-0.25,1.5e-10,123.456,1e+300,2.5e-300]","string":"0.5,-0.25,1.5e-10,123.456,1e+300,2.5e-300"}
+{"name":"nan","json":"null","string":"NaN"}
+{"name":"infinity","json":"null","string":"Infinity"}
+{"name":"negative_infinity","json":"null","string":"-Infinity"}
+{"name":"non_finite_in_containers","json":"[null,null,{\"k\":null,\"n\":null}]","string":"NaN,Infinity,[object Object]"}
+{"name":"lone_surrogate","json":"\"a\\ud800b\"","string":"a\ud800b"}
+{"name":"string_scalar","json":"\"The Shattered Coast\"","string":"The Shattered Coast"}
+{"name":"empty_string_key","json":"{\"\":{\"\":\"\"}}","string":"[object Object]"}

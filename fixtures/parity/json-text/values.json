@@ -1,0 +1,39 @@
+{
+  "cases": [
+    {"name":"null","input":null},
+    {"name":"true_false","input":[true,false]},
+    {"name":"empty_containers","input":{"a":[],"b":{},"c":""}},
+    {"name":"integer_like_keys_first","input":{"1":5,"2":4,"10":2,"4294967294":8,"b":1,"a":3,"01":6,"-1":7,"4294967295":9,"1.5":10,"":11}},
+    {"name":"nested","input":{"world":"The Shattered Coast","places":[{"name":"Saltmarch","tags":["port","trade"],"size":{"w":12,"h":7}},[1,[2,[3,[]]]],null],"z":{"y":{"x":{}}}}},
+    {"name":"duplicate_keys_last_wins","input":{"a":1,"b":2,"a":3}},
+    {"name":"control_characters","input":"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"},
+    {"name":"control_characters_in_key","input":{"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f":1}},
+    {"name":"escapes","input":"quote \" backslash \\ slash / tab \t newline \n cr \r bs \b ff \f del \u007f"},
+    {"name":"line_and_paragraph_separators","input":"a\u2028b\u2029c"},
+    {"name":"non_bmp_and_non_ascii","input":"wave \ud83c\udf0a caf\u00e9 \u6f22\u5b57 \ufeff \uffff"},
+    {"name":"negative_zero","input":-0},
+    {"name":"zero_forms","input":[0,-0,0.0,-0.0,0e5,-0E-3]},
+    {"name":"exponent_1e21","input":1e+21},
+    {"name":"below_1e21","input":100000000000000000000},
+    {"name":"exponent_1e_minus_7","input":1e-7},
+    {"name":"one_e_minus_6","input":0.000001},
+    {"name":"sum_0_1_0_2","input":0.30000000000000004},
+    {"name":"denormal_min","input":5e-324},
+    {"name":"max_double","input":1.7976931348623157e+308},
+    {"name":"beyond_2_pow_53","input":9007199254740993},
+    {"name":"integers","input":[1,-1,42,4294967296,-4294967297,123456789012345680000]},
+    {"name":"fractions","input":[0.5,-0.25,1.5e-10,123.456,1e+300,2.5e-300]},
+    {"name":"nan","input":{"$number":"NaN"}},
+    {"name":"infinity","input":{"$number":"Infinity"}},
+    {"name":"negative_infinity","input":{"$number":"-Infinity"}},
+    {"name":"non_finite_in_containers","input":[{"$number":"NaN"},{"$number":"Infinity"},{"k":{"$number":"-Infinity"},"n":null}]},
+    {"name":"lone_surrogate","input":"a\ud800b","known_difference":{"reason":"A Rust String cannot hold a lone surrogate; the Rust reader turns it into U+FFFD and the writer writes that character (D-16 item 8).","rust":"\"a\ufffdb\""}},
+    {"name":"string_scalar","input":"The Shattered Coast"},
+    {"name":"empty_string_key","input":{"":{"":""}}}
+  ],
+  "key_order": [
+    {"text":"{\"b\":1,\"2\":2,\"a\":3,\"1\":4,\"4294967295\":5,\"4294967294\":6,\"01\":7}","keys":["1","2","4294967294","b","a","4294967295","01"]},
+    {"text":"{\"x\":{\"z\":1,\"3\":1,\"y\":1,\"0\":1},\"7\":{}}","keys":["7","x"]},
+    {"text":"{\"a\":1,\"b\":2,\"a\":3,\"c\":4,\"b\":5}","keys":["a","b","c"]}
+  ]
+}
