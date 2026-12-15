@@ -17,6 +17,17 @@ proptest = "1"
 sha2 = "0.10"
 hmac = "0.12"
 getrandom = "0.3"
+comrak = { version = "1.4.0", default-features = false }
+saphyr-parser = "0.4.1"
+indexmap = "2.15.0"
+regex = "1.13.2"
+globset = "0.4.22"
+unicode-normalization = "0.1.26"
+ryu-js = "1.0.4"
+core-ports = { path = "crates/core-ports" }
+purana-core = { path = "crates/core" }
+world-fs = { path = "crates/world-fs" }
+index-db = { path = "crates/index-db" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid" # fall back to "deny" in purana-desktop only if Tauri macros need it (to verify)

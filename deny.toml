@@ -63,6 +63,9 @@ deny = [
     { crate = "tauri-runtime", wrappers = ["tauri", "tauri-runtime-wry"], reason = "Reached only through tauri (D-10)." },
     { crate = "tauri-runtime-wry", wrappers = ["tauri"], reason = "Reached only through tauri (D-10)." },
     { crate = "wry", wrappers = ["tauri-runtime-wry"], reason = "Reached only through tauri (D-10)." },
+    # purana-core depends on neither SQLite nor tauri (spec D-12 item 3). rusqlite is reached only through index-db;
+    # the tauri entries above already keep tauri out of every crate but purana-desktop.
+    { crate = "rusqlite", wrappers = ["index-db"], reason = "Only index-db talks to SQLite; purana-core has no rusqlite dependency (D-12 item 3)." },
 ]
 
 [sources]

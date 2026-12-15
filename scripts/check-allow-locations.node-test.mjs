@@ -266,6 +266,20 @@ describe('other config', () => {
     fails({ 'apps/desktop/clippy.toml': '# x\n' }, 'apps/desktop/clippy.toml');
     fails({ 'crates/a/clippy.toml': '# x\n' }, 'only clippy.toml at the repo root');
   });
+  it('permits crates/core/clippy.toml when it repeats every disallowed-methods path of the root file', () => {
+    ok({ 'crates/core/clippy.toml': `${CLIPPY}disallowed-types = [{ path = "std::fs::File", reason = "x" }]\n` });
+    ok({ 'crates/core/clippy.toml': CLIPPY.replace(']\n', '  { path = "std::time::Instant::now", reason = "x" },\n]\n') });
+  });
+  it('refuses crates/core/clippy.toml when it lacks a root disallowed-methods path, and names the path', () => {
+    fails({ 'crates/core/clippy.toml': CLIPPY.replace(/ {2}\{ path = "std::fs::read",[^\n]*\n/, '') }, 'crates/core/clippy.toml', 'std::fs::read');
+    fails({ 'crates/core/clippy.toml': '# x\n' }, 'crates/core/clippy.toml', 'std::fs::write');
+    fails({ 'crates/core/clippy.toml': 'disallowed-methods = []\n' }, 'std::fs::canonicalize');
+  });
+  it('still refuses a clippy config in any other crate, and .clippy.toml in crates/core', () => {
+    fails({ 'crates/core/clippy.toml': CLIPPY, 'crates/other/clippy.toml': CLIPPY }, 'crates/other/clippy.toml');
+    fails({ 'crates/core/.clippy.toml': CLIPPY }, 'crates/core/.clippy.toml');
+    fails({ 'crates/core/src/clippy.toml': CLIPPY }, 'crates/core/src/clippy.toml');
+  });
   it('permits the root clippy.toml and a stray one is named', () => {
     ok({ 'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n' + WS_LINTS });
   });
@@ -326,6 +340,10 @@ describe('bypass closing', () => {
     ok(rs('tests/x.rs', 'const A: &str = include_str!("x.txt");\n'));
     // a similar name is fine
     ok(rs('src/other.rs', 'fn included() {}\nfn f() { included(); let _ = my_include!(1); }\n'));
+  });
+  it('permits a #[path] attribute under crates/core/tests/ and refuses it under crates/core/src/', () => {
+    ok({ 'crates/core/tests/a.rs': '#[path = "support/x.rs"]\nmod x;\n' });
+    fails({ 'crates/core/src/a.rs': '#[path = "support/x.rs"]\nmod x;\n' }, 'crates/core/src/a.rs');
   });
   it('refuses a lib, bin, example, bench or build path under tests/ in Cargo.toml', () => {
     for (const extra of ['[lib]\npath = "tests/lib.rs"\n', '[[bin]]\nname = "x"\npath = "tests/main.rs"\n', '[[example]]\nname = "x"\npath = "./tests/e.rs"\n', '[[bench]]\nname = "x"\npath = "tests/b.rs"\n'])

@@ -5,7 +5,8 @@
 // Fails (exit 1) if anything weakens or bypasses the desktop shell's lint rules (spec D-12 item 2):
 // an allow/expect of `clippy::disallowed_methods`, `clippy::style`, `clippy::all` or `unsafe_code`
 // outside its permitted places, a Cargo.toml that lowers those lints or does not inherit the
-// workspace table, a second clippy.toml, any `.cargo/config*` file, or lint-changing environment
+// workspace table, a second clippy.toml (only crates/core/clippy.toml is permitted, and it must repeat the root
+// file's disallowed-methods paths), any `.cargo/config*` file, or lint-changing environment
 // variables and flags (RUSTFLAGS, CLIPPY_CONF_DIR, CLIPPY_ARGS, wrappers, aliases) in workflows
 // and the Rust check scripts. It also refuses constructs that could pull exempt code into a
 // library: `#[path]`, `include!`, `include_str!`, `include_bytes!` in non-test code, and a
@@ -30,6 +31,9 @@ import { pathToFileURL } from 'node:url';
 const CRATES = 'crates';
 const SHELL = 'apps/desktop/src-tauri';
 const CLIPPY_FILE = 'clippy.toml';
+// purana-core's own clippy file (spec D-12 item 2). Clippy reads the nearest clippy.toml, so it replaces the
+// root file for that crate; it is the one permitted second config, and it must repeat the root list.
+const CORE_CLIPPY_FILE = 'crates/core/clippy.toml';
 
 // Modules that may carry a module-level `#![allow(clippy::disallowed_methods)]`, relative to
 // the repo root. The two modules that own all world writes and all world reads.
@@ -641,7 +645,7 @@ export function checkAllowLocations(root) {
     (p) => {
       const parts = relRoot(p).split('/');
       const base = parts[parts.length - 1];
-      if ((base === 'clippy.toml' || base === '.clippy.toml') && parts.join('/') !== CLIPPY_FILE)
+      if ((base === 'clippy.toml' || base === '.clippy.toml') && parts.join('/') !== CLIPPY_FILE && parts.join('/') !== CORE_CLIPPY_FILE)
         out.push(`${parts.join('/')}:1: a second clippy config is not permitted (only ${CLIPPY_FILE} at the repo root)`);
       if ((base === 'config' || base === 'config.toml') && parts[parts.length - 2] === '.cargo')
         out.push(`${parts.join('/')}:1: a .cargo config file is not permitted anywhere (Purana needs none)`);
@@ -695,6 +699,12 @@ export function checkAllowLocations(root) {
       return;
     }
     const base = p.split(sep).pop();
+    if (rel === CORE_CLIPPY_FILE) {
+      const have = new Set(readDisallowedPaths(readFileSync(p, 'utf8')));
+      for (const need of clippyPaths)
+        if (!have.has(need)) out.push(`${rel}:1: missing the disallowed-methods path \`${need}\` of the root ${CLIPPY_FILE}; it must repeat the root list`);
+      return;
+    }
     if (base === 'clippy.toml' || base === '.clippy.toml') {
       // The whole-repo walk skips node_modules, which is also a valid `crates/*` member.
       if (rel.split('/').includes('node_modules')) out.push(`${rel}:1: a second clippy config is not permitted (only ${CLIPPY_FILE} at the repo root)`);
