@@ -47,10 +47,10 @@ async function exactName(abs: string): Promise<boolean> {
 
 export function createNodeFileStore(rootDir: string): FileStore {
   const root = resolve(rootDir);
-  const info = (path: string, s: { size: number; mtimeMs: number }): FileInfo => ({
+  const info = (path: string, s: { size: bigint; mtimeNs: bigint }): FileInfo => ({
     path,
-    size: s.size,
-    mtimeMs: s.mtimeMs,
+    size: Number(s.size),
+    mtimeMs: Number(s.mtimeNs / 1000000n),
   });
 
   return {
@@ -70,7 +70,7 @@ export function createNodeFileStore(rootDir: string): FileStore {
           if (ent.isDirectory()) yield* walk(child);
           else if (ent.isFile()) {
             try {
-              yield info(toRel(root, child), await fs.stat(child));
+              yield info(toRel(root, child), await fs.stat(child, { bigint: true }));
             } catch (e) {
               if (!isEnoent(e)) throw e;
             }
@@ -113,7 +113,7 @@ export function createNodeFileStore(rootDir: string): FileStore {
     async stat(path) {
       try {
         const abs = toAbs(root, path);
-        const s = await fs.stat(abs);
+        const s = await fs.stat(abs, { bigint: true });
         return s.isFile() && (await exactName(abs)) ? info(path, s) : null;
       } catch (e) {
         if (isEnoent(e) || (e as NodeJS.ErrnoException).code === 'ENOTDIR') return null;

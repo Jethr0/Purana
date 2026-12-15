@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fsp from 'node:fs/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +29,20 @@ fileStoreContract('createNodeFileStore', async (files) => {
 });
 
 describe('createNodeFileStore', () => {
+  it('mtime is integer milliseconds truncated from nanoseconds', async () => {
+    const root = tmp();
+    writeFileSync(join(root, 'a.md'), 'x');
+    utimesSync(join(root, 'a.md'), 1765600000.1234567, 1765600000.1234567);
+    const store = createNodeFileStore(root);
+    const st = await store.stat('a.md');
+    expect(Number.isInteger(st?.mtimeMs)).toBe(true);
+    // Truncated, not rounded: .1234567 s keeps 123 ms.
+    expect(st?.mtimeMs).toBe(1765600000123);
+    const listed: number[] = [];
+    for await (const f of store.list('', { recursive: true })) listed.push(f.mtimeMs);
+    expect(listed).toEqual([1765600000123]);
+  });
+
   it('writeAtomic writes a dot-prefixed temp file then renames it into place', async () => {
     const root = tmp();
     const store = createNodeFileStore(root);
