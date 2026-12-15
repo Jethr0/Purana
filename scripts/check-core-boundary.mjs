@@ -10,18 +10,25 @@
 // workspace with a copy of deny.toml, a rusqlite dependency, a tauri dependency and a rusqlite
 // dev-dependency of purana-core must each make `cargo deny check bans` fail and name the banned
 // crate, and an index-db dev-dependency must pass. The dependencies are local stub crates, so the
-// deny half needs no registry; a Cargo.toml with dependencies still needs cargo-deny installed.
+// deny half needs no registry and runs with --offline. cargo-deny must be installed.
 // Touches no repo file. Exit 1 if any canary passes or the control fails.
 //
 // Mapping from boundary.test.ts (the TypeScript import boundary): the canaries here are the Rust
 // equivalent of its "rejects Node built-ins", "rejects Electron" and "rejects @tauri-apps/*"
-// blocks, and the control is "allows pure imports". "Applies the boundary to .tsx, .mts, .cts
-// files" has no Rust equivalent (there is one source file kind).
+// blocks, and the control is "allows pure imports". The other blocks:
+// - "Applies the boundary to .tsx, .mts, .cts files": no Rust equivalent (one source file kind).
+// - "Rejects other import forms" (re-exports, side-effect imports): no Rust equivalent. Clippy
+//   matches the resolved definition path, so a `pub use` re-export or an alias resolves to the
+//   same item and is caught like a direct call.
+// - "Rejects dynamic imports and import types": no Rust equivalent, Rust has no dynamic import.
+// - "Does not restrict packages whose subpaths share a builtin name": SHADOW_CONTROL, a local
+//   `mod fs` that must pass clippy.
+// - "Rejects node globals in core src" (process.env.HOME): the std::env::var canary.
 //
 // --drop <path> is a debug flag: it removes that entry from the temporary copy of the clippy file
 // first, so the matching canary must report as not caught and the script must exit 1.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,12 +53,20 @@ export const CANARIES = [
 
 export const CONTROL = 'pub fn f() -> u32 {\n    1\n}\n';
 
+// A local module named like a std one must not be mistaken for it.
+export const SHADOW_CONTROL = 'mod fs {\n    pub fn read() {}\n}\npub fn f() {\n    fs::read();\n}\n';
+
 export const DENY_CASES = [
   { name: 'rusqlite dependency', section: 'dependencies', dep: 'rusqlite', expectFail: true },
   { name: 'tauri dependency', section: 'dependencies', dep: 'tauri', expectFail: true },
   // Verified with cargo-deny 0.22.0: deny.toml has no exclude-dev, so a direct rusqlite
-  // dev-dependency is refused too (stricter than the plan's guess). The dev-dependency the spec
-  // allows is index-db, whose own rusqlite dependency passes through the wrapper entry.
+  // dev-dependency is refused too (stricter than the plan's guess). An index-db dev-dependency
+  // passes through the rusqlite wrapper entry. OPEN GAP (D-12 item 3, for the maintainer): a
+  // normal index-db dependency of purana-core passes too, because the wrapper entry cannot tell
+  // dev from normal, and this script has no case that refuses it. A deny.toml change (for example
+  // `[graph] exclude-dev = true` plus an index-db ban with wrappers for its non-core users) would
+  // allow adding { name: 'index-db dependency', section: 'dependencies', dep: 'index-db',
+  // expectFail: true } here.
   { name: 'rusqlite dev-dependency', section: 'dev-dependencies', dep: 'rusqlite', expectFail: true },
   { name: 'index-db dev-dependency', section: 'dev-dependencies', dep: 'index-db', expectFail: false },
 ];
@@ -64,10 +79,11 @@ export function judgeClippy(canary, { status, output }) {
   return { caught };
 }
 
-// A refusal counts only when the output names the banned crate, so a broken manifest is not one.
+// A refusal counts only when cargo-deny's message names the banned crate (`crate '<dep> = <ver>'`),
+// so a broken manifest or a stray mention of the name is not one.
 export function judgeDeny(testCase, { status, output }) {
   if (!testCase.expectFail) return status === 0;
-  return status !== 0 && output.includes('banned') && output.includes(testCase.dep);
+  return status !== 0 && output.includes(`crate '${testCase.dep} = `);
 }
 
 // Removes the one line of a clippy.toml that lists exactly this path.
@@ -108,8 +124,15 @@ export function workspaceLints(toml) {
 
 const HEADER = '# SPDX-License-Identifier: AGPL-3.0-or-later\n';
 
+// The environment for cargo: clippy must read the temp workspace's clippy.toml, not another one.
+export function childEnv(base, extra = {}) {
+  const env = { ...base, ...extra };
+  delete env.CLIPPY_CONF_DIR;
+  return env;
+}
+
 function run(cmd, args, cwd, env = {}) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: childEnv(process.env, env) });
   if (r.error) throw new Error(`could not run ${cmd}: ${r.error.message}`);
   return { status: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
@@ -127,21 +150,34 @@ function clippyHalf(root, drop, tmp) {
   let clippy = readFileSync(join(root, 'crates', 'core', 'clippy.toml'), 'utf8');
   if (drop) clippy = dropEntry(clippy, drop);
   writeFileSync(join(dir, 'clippy.toml'), clippy);
+  copyFileSync(join(root, 'rust-toolchain.toml'), join(dir, 'rust-toolchain.toml'));
   const env = { CARGO_TARGET_DIR: join(tmp, 'target') };
   const lib = join(dir, 'src', 'lib.rs');
+  // Each lib.rs gets a strictly later mtime, so cargo never judges a new source as fresh.
+  let tick = Date.now() / 1000;
+  const write = (text) => {
+    writeFileSync(lib, text);
+    tick += 10;
+    utimesSync(lib, tick, tick);
+  };
   const clippyRun = () => run('cargo', ['clippy', '--offline', '--', '-D', 'warnings'], dir, env);
 
   let failures = 0;
-  writeFileSync(lib, CONTROL);
-  const control = clippyRun();
-  if (control.status === 0) console.log('ok    control (no forbidden call) passes');
-  else {
-    failures++;
-    console.log('FAIL  control (no forbidden call) did not pass');
-    console.log(control.output);
+  for (const [label, text] of [
+    ['control (no forbidden call)', CONTROL],
+    ['control (local module named fs)', SHADOW_CONTROL],
+  ]) {
+    write(text);
+    const control = clippyRun();
+    if (control.status === 0) console.log(`ok    ${label} passes`);
+    else {
+      failures++;
+      console.log(`FAIL  ${label} did not pass`);
+      console.log(control.output);
+    }
   }
   for (const canary of CANARIES) {
-    writeFileSync(lib, `${canary.code}\n`);
+    write(`${canary.code}\n`);
     const r = clippyRun();
     if (judgeClippy(canary, r).caught) console.log(`ok    caught ${canary.path}`);
     else {

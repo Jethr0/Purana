@@ -8,6 +8,8 @@ import {
   CANARIES,
   DENY_CASES,
   REASON,
+  SHADOW_CONTROL,
+  childEnv,
   dropEntry,
   judgeClippy,
   judgeDeny,
@@ -81,6 +83,12 @@ describe('judgeDeny', () => {
     assert.equal(judgeDeny({ expectFail: false }, { status: 0, output: '' }), true);
     assert.equal(judgeDeny({ expectFail: false }, { status: 1, output: '' }), false);
   });
+  it('ignores a stray mention of the crate name elsewhere in the output', () => {
+    const stray = "error: failed to parse manifest near rusqlite (banned words)";
+    assert.equal(judgeDeny({ expectFail: true, dep: 'rusqlite' }, { status: 1, output: stray }), false);
+    const other = "error[banned]: crate 'tauri = 0.0.0' is explicitly banned\nnote: rusqlite";
+    assert.equal(judgeDeny({ expectFail: true, dep: 'rusqlite' }, { status: 1, output: other }), false);
+  });
   it('requires a refusal to name the banned crate', () => {
     const broken = 'error: failed to parse manifest';
     assert.equal(judgeDeny({ expectFail: true, dep: 'rusqlite' }, { status: 1, output: broken }), false);
@@ -126,5 +134,21 @@ describe('workspaceLints', () => {
     const out = workspaceLints(toml);
     assert.ok(out.includes('a = 1'));
     assert.ok(!out.includes('profile'));
+  });
+});
+
+describe('childEnv', () => {
+  it('drops CLIPPY_CONF_DIR and keeps the rest', () => {
+    const env = childEnv({ CLIPPY_CONF_DIR: '/x', PATH: '/bin' }, { A: '1' });
+    assert.equal('CLIPPY_CONF_DIR' in env, false);
+    assert.equal(env.PATH, '/bin');
+    assert.equal(env.A, '1');
+  });
+});
+
+describe('SHADOW_CONTROL', () => {
+  it('uses a local module named like a builtin', () => {
+    assert.ok(SHADOW_CONTROL.includes('mod fs'));
+    assert.ok(!SHADOW_CONTROL.includes('std::'));
   });
 });
