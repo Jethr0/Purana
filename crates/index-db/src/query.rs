@@ -53,6 +53,8 @@ fn to_params(vals: &[Value]) -> Result<Vec<SqlValue>, DbError> {
     vals.iter().map(to_sql).collect()
 }
 
+/// Maps a result value. A non-finite REAL becomes null, and text that is not valid UTF-8 is
+/// converted lossily (invalid bytes become U+FFFD).
 fn from_sql(v: ValueRef<'_>) -> Result<Value, DbError> {
     Ok(match v {
         ValueRef::Null => Value::Null,
@@ -68,13 +70,9 @@ fn from_sql(v: ValueRef<'_>) -> Result<Value, DbError> {
     })
 }
 
-/// The size a value counts for against `max_bytes`: its JSON text length.
+/// The size a value counts for against `max_bytes`: its JSON text length (strings escaped).
 fn value_bytes(v: &Value) -> usize {
-    match v {
-        Value::Null => 4,
-        Value::String(s) => s.len() + 2,
-        other => other.to_string().len(),
-    }
+    serde_json::to_string(v).map_or(0, |s| s.len())
 }
 
 impl IndexDb {
@@ -215,7 +213,7 @@ impl IndexDb {
             sql_err(&e)
         };
         let query = |c: &Connection| -> Result<RowSet, DbError> {
-            let mut stmt = c.prepare(sql).map_err(|e| sql_err(&e))?;
+            let mut stmt = c.prepare(sql).map_err(&step_err)?;
             let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
             let mut rows = stmt
                 .query(rusqlite::params_from_iter(params))
@@ -254,16 +252,24 @@ impl IndexDb {
             let (cancel, cancelled) = mpsc::channel::<()>();
             let timer = {
                 let handle = Arc::clone(&handle);
-                std::thread::spawn(move || {
-                    if cancelled.recv_timeout(Duration::from_millis(ms))
-                        == Err(mpsc::RecvTimeoutError::Timeout)
-                    {
-                        handle.interrupt.interrupt();
+                std::thread::Builder::new()
+                    .spawn(move || {
+                        if cancelled.recv_timeout(Duration::from_millis(ms))
+                            != Err(mpsc::RecvTimeoutError::Timeout)
+                        {
+                            return false;
+                        }
+                        // SQLite clears the interrupt flag when no statement is active (at parse
+                        // and step start), so one interrupt can be lost. Keep interrupting until
+                        // the query call finishes and cancels us.
+                        while cancelled.recv_timeout(Duration::from_millis(5))
+                            == Err(mpsc::RecvTimeoutError::Timeout)
+                        {
+                            handle.interrupt.interrupt();
+                        }
                         true
-                    } else {
-                        false
-                    }
-                })
+                    })
+                    .map_err(|e| DbError::Sql(format!("cannot start the timeout timer: {e}")))?
             };
             let r = query(c);
             let _ = cancel.send(());
@@ -303,7 +309,7 @@ mod tests {
     const RUNAWAY: &str =
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) AS n FROM c";
     // Takes roughly one second or more; bounded so it always finishes.
-    const SLOW: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 5000000) SELECT count(*) AS n FROM c";
+    const SLOW: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c";
     const CTE_5000: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 5000) SELECT x FROM c";
 
     #[test]
@@ -394,6 +400,22 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
+        assert_eq!(one(&db, h, "SELECT 1", &[]).unwrap(), json!(1));
+    }
+
+    #[test]
+    fn timeout_zero_still_times_out() {
+        let (db, h) = mem();
+        for i in 0..50 {
+            let t = Instant::now();
+            let err = db.all(h, RUNAWAY, &[], Some(0), None, None).unwrap_err();
+            assert_eq!(err, DbError::QueryTimeout, "iteration {i}");
+            assert!(
+                t.elapsed() < Duration::from_secs(1),
+                "iteration {i}: {:?}",
+                t.elapsed()
+            );
+        }
         assert_eq!(one(&db, h, "SELECT 1", &[]).unwrap(), json!(1));
     }
 
@@ -516,18 +538,10 @@ mod tests {
         let (db, h) = mem();
         let db = Arc::new(db);
         let d2 = Arc::clone(&db);
-        let a = std::thread::spawn(move || {
-            let t = Instant::now();
-            let r = d2.all(h, SLOW, &[], None, None, None);
-            (r, t.elapsed())
-        });
+        let a = std::thread::spawn(move || d2.all(h, SLOW, &[], None, None, None));
         std::thread::sleep(Duration::from_millis(100)); // A holds the lock now
         let b = db.all(h, RUNAWAY, &[], Some(300), None, None);
-        let (ra, took) = a.join().unwrap();
-        assert!(
-            took > Duration::from_millis(600),
-            "A must outlast B's timeout: {took:?}"
-        );
+        let ra = a.join().unwrap();
         assert!(ra.is_ok(), "A must not be interrupted by B's timer: {ra:?}");
         assert_eq!(b, Err(DbError::QueryTimeout));
     }

@@ -143,7 +143,8 @@ impl IndexDb {
         Ok(())
     }
 
-    /// Interrupts and closes every handle.
+    /// Interrupts and closes every handle that exists when it is called. A handle opened
+    /// concurrently may survive.
     pub fn close_all(&self) {
         let ids: Vec<HandleId> = lock(&self.table).keys().copied().collect();
         for id in ids {
@@ -151,3 +152,9 @@ impl IndexDb {
         }
     }
 }
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<IndexInterrupt>();
+    assert_send_sync::<IndexDb>();
+};
