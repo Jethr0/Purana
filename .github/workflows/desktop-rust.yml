@@ -2,7 +2,7 @@
 name: Desktop - Rust checks
 on:
   pull_request:
-    branches: [develop]
+    branches: [develop, feature/core-port]
     paths:
       - 'crates/**'
       - 'apps/desktop/src-tauri/**'
@@ -24,7 +24,7 @@ on:
       - 'package.json'
       - 'eslint.config.js'
   push:
-    branches: [develop]
+    branches: [develop, feature/core-port]
     paths:
       - 'crates/**'
       - 'apps/desktop/src-tauri/**'
