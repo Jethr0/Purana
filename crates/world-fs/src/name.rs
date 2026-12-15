@@ -38,7 +38,7 @@ pub fn validate_rel_allow_empty(rel: &str) -> Result<Vec<&str>, FsError> {
             if seg.chars().all(|c| c == '.' || c == ' ') {
                 return Err(outside(rel));
             }
-            check_portable_name(seg)?;
+            check_portable_name(seg).map_err(|_| FsError::UnportableName(rel.to_string()))?;
         }
     }
     Ok(segments)
@@ -50,9 +50,13 @@ fn has_drive_prefix(seg: &str) -> bool {
 }
 
 // Reserved device names. Source: Microsoft, "Naming Files, Paths, and Namespaces"
-// (learn.microsoft.com, Win32 file I/O): CON, PRN, AUX, NUL, COM and LPT with the digits
-// 0 to 9 and the superscript digits 1 to 3 (U+00B9, U+00B2, U+00B3), and CONIN$ and CONOUT$.
-// The page also names COM0 and LPT0 (verified 2026-12-14).
+// (learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file, checked 2026-12-14).
+// The page's reserved list is CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, plus the
+// superscript digits 1 to 3 (U+00B9, U+00B2, U+00B3) on COM and LPT. COM0 and LPT0 are not
+// in that list (COM0 appears there only as an NT-namespace device example). They are
+// rejected on purpose so the check fails closed, which is stricter than spec D-6 item 4.
+// CONIN$ and CONOUT$ are a conservative addition: the CreateFile documentation
+// ("Consoles" section) names them as console handles.
 fn is_device_stem(stem: &str) -> bool {
     let up = stem.to_uppercase();
     if matches!(
@@ -104,11 +108,19 @@ pub(crate) fn fold(seg: &str) -> String {
         .collect()
 }
 
-/// Folds a segment after removing a `::$DATA` suffix and trailing dots and spaces.
+/// Folds a segment and drops any `:` stream suffix (`::$DATA`, `:$I30:$INDEX_ALLOCATION`),
+/// then trailing dots and spaces, which Win32 strips before NTFS sees the name.
 fn normalise(seg: &str) -> String {
     let folded = fold(seg);
-    let without_stream = folded.strip_suffix("::$data").unwrap_or(&folded);
-    without_stream.trim_end_matches(['.', ' ']).to_string()
+    let base = folded.split(':').next().unwrap_or("");
+    base.trim_end_matches(['.', ' ']).to_string()
+}
+
+fn normalised_segments(rel: &str) -> Vec<String> {
+    rel.split('/')
+        .filter(|s| !s.is_empty())
+        .map(normalise)
+        .collect()
 }
 
 const INDEX_NAMES: [&str; 4] = [
@@ -141,9 +153,12 @@ fn is_index_name(seg: &str) -> bool {
 }
 
 /// True for the index files and everything under them, under any alias this layer knows.
-/// The identity check on the opened file (Task 9) is the backstop.
+/// Not matched here: hashed 8.3 short names (for example `PU1A2B~1`) and code points that
+/// HFS+ (not APFS) ignores, such as U+200C and U+FEFF. The identity check on the opened
+/// file (Task 9) is the backstop for those. Empty segments are dropped, so callers need not
+/// run `validate_rel` first.
 pub fn is_reserved_index_path(rel: &str) -> bool {
-    let segs: Vec<String> = rel.split('/').map(normalise).collect();
+    let segs = normalised_segments(rel);
     segs.len() >= 2 && is_dot_purana(&segs[0]) && is_index_name(&segs[1])
 }
 
@@ -152,7 +167,7 @@ pub fn is_reserved_or_prefix(rel: &str) -> bool {
     if is_reserved_index_path(rel) {
         return true;
     }
-    let segs: Vec<String> = rel.split('/').map(normalise).collect();
+    let segs = normalised_segments(rel);
     segs.len() == 1 && is_dot_purana(&segs[0])
 }
 
@@ -179,6 +194,14 @@ mod tests {
             let err = validate_rel(case).expect_err(case);
             assert_eq!(err.code(), "fs.outside_world", "{case:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validate_rel_unportable_carries_full_path() {
+        let err = validate_rel("People/CON.md").unwrap_err();
+        assert_eq!(err.code(), "fs.unportable_name");
+        assert!(err.to_string().contains("People/CON.md"), "{err}");
     }
 
     #[test]
@@ -250,6 +273,11 @@ mod tests {
             ".PURANA/INDEX.SQLITE",
             ".Purana/Index.sqlite-wal",
             ".purana/index.sqlite::$DATA",
+            ".purana/index.sqlite::$DATA.",
+            ".purana/index.sqlite::$DATA ",
+            ".purana::$INDEX_ALLOCATION/index.sqlite",
+            ".purana:$I30:$INDEX_ALLOCATION/index.sqlite",
+            ".purana//index.sqlite",
             ".purana./index.sqlite.",
             "PURANA~1/INDEX~1.SQL",
             ".purana/index.\u{17f}qlite-wal",
@@ -276,7 +304,7 @@ mod tests {
 
     #[test]
     fn reserved_or_prefix() {
-        for rel in [".purana", ".PURANA", ".purana/index.sqlite"] {
+        for rel in [".purana", ".PURANA", ".purana/", ".purana/index.sqlite"] {
             assert!(is_reserved_or_prefix(rel), "{rel:?}");
         }
         for rel in [".purana/journal", ".purana2", "People"] {
