@@ -196,10 +196,13 @@ impl Reader<'_> {
 
 fn load(rel: &str) -> J {
     let text = fixtures::read_fixture_text(rel);
-    Reader {
+    let mut reader = Reader {
         chars: text.chars().peekable(),
-    }
-    .value()
+    };
+    let value = reader.value();
+    reader.ws();
+    assert!(reader.chars.peek().is_none(), "trailing input in {rel}");
+    value
 }
 
 fn sign(o: Ordering) -> i64 {
@@ -234,7 +237,7 @@ fn string_order_matches_typescript() {
     }
 }
 
-// TS: packages/core/test/parity/text.test.ts "string order differs from str order for non-BMP names"
+// Rust-only (plan T2b step 2): no TypeScript counterpart; guards against UTF-8 order passing by accident
 #[test]
 fn utf16_cmp_differs_from_str_cmp_for_non_bmp() {
     let (tilde, wave) = ("\u{ff5e}", "\u{1f30a}");
@@ -263,7 +266,7 @@ fn fold_key_matches_typescript() {
 #[test]
 fn case_folding_differences_report() {
     let doc = load("case-folding/cases.json");
-    let end = u32::try_from(doc.get("rangeEnd").num()).unwrap_or(0);
+    let end = u32::try_from(doc.get("rangeEnd").num()).expect("u32");
     let recorded: BTreeMap<u32, String> = doc
         .get("changed")
         .arr()
@@ -271,7 +274,7 @@ fn case_folding_differences_report() {
         .map(|e| {
             let pair = e.arr();
             (
-                u32::try_from(pair[0].num()).unwrap_or(0),
+                u32::try_from(pair[0].num()).expect("u32"),
                 pair[1].str().to_string(),
             )
         })
@@ -299,7 +302,7 @@ fn case_folding_differences_report() {
     }
 }
 
-// TS: packages/core/test/parity/text.test.ts "string order matches Array.prototype.sort and < on code units"
+// Rust-only (plan T2b step 2): no TypeScript counterpart
 #[test]
 fn utf16_index_round_trips() {
     let texts = [

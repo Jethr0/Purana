@@ -20,6 +20,9 @@ function render(doc: Record<string, unknown>): string {
   return `{\n${parts.join(',\n')}\n}\n`;
 }
 
+/** Fields that depend on the Unicode data of the Node that runs the test; see check(). */
+const VERSION_BOUND = ['nodeUnicode', 'changed'];
+
 function check(rel: string, doc: Record<string, unknown>): void {
   const file = `${root}${rel}`;
   const text = render(doc);
@@ -28,7 +31,19 @@ function check(rel: string, doc: Record<string, unknown>): void {
     writeFileSync(file, text);
     return;
   }
-  expect(readFileSync(file, 'utf8')).toBe(text);
+  const recorded = readFileSync(file, 'utf8');
+  const recordedDoc = JSON.parse(recorded) as Record<string, unknown>;
+  if (recordedDoc.nodeUnicode === undefined || recordedDoc.nodeUnicode === process.versions.unicode) {
+    expect(recorded).toBe(text);
+    return;
+  }
+  // A different Unicode version is an allowed difference: skip only the version-bound fields.
+  console.warn(
+    `${rel}: recorded with Unicode ${String(recordedDoc.nodeUnicode)}, running ${process.versions.unicode}; skipping ${VERSION_BOUND.join(', ')}`,
+  );
+  const keep = (d: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(d).filter(([k]) => !VERSION_BOUND.includes(k)));
+  expect(keep(recordedDoc)).toEqual(keep(JSON.parse(JSON.stringify(doc)) as Record<string, unknown>));
 }
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -36,16 +51,16 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 describe('string order', () => {
   it('matches Array.prototype.sort and < on code units', () => {
     const wave = '\u{1F30A}';
-    const tilde = '～';
+    const tilde = '\uff5e';
     const names = [
       'Wave', 'wave', 'tide', 'Tide', '', 'a', 'A', 'ab', 'a b', 'Ab', 'z', 'Z',
-      `${wave}`, `${tilde}`, `${wave}tide`, `${tilde}tide`, '', '￿', '\u{10000}',
-      '\u{10FFFF}', 'é', 'é', 'Shattered Coast', 'shattered coast', '\u{1D11E}',
-      '퟿', '\u{20000}', 'あ', '\u{1F30A}\u{1F30A}', 'x\u{1F30A}', 'x～',
+      `${wave}`, `${tilde}`, `${wave}tide`, `${tilde}tide`, '\ue000', '\uffff', '\u{10000}',
+      '\u{10FFFF}', '\u00e9', 'e\u0301', 'Shattered Coast', 'shattered coast', '\u{1D11E}',
+      '\ud7ff', '\u{20000}', '\u3042', '\u{1F30A}\u{1F30A}', 'x\u{1F30A}', 'x\uff5e',
     ];
     const pairs = [
       [tilde, wave], [wave, tilde], ['', ''], ['', 'a'], ['a', ''], ['a', 'A'], ['ab', 'a'],
-      ['￿', '\u{10000}'], ['\u{10000}', ''], ['\u{10FFFF}', '￿'],
+      ['\uffff', '\u{10000}'], ['\u{10000}', '\ue000'], ['\u{10FFFF}', '\uffff'],
       ['\u{1F30A}', '\u{1F30B}'], ['\u{1F30A}a', '\u{1F30A}'], ['same', 'same'],
     ].map(([a, b]) => ({ a, b, expected: cmp(a!, b!) }));
     const lists = [
@@ -62,13 +77,13 @@ describe('case folding', () => {
   const fold = (s: string): string => s.normalize('NFC').toLowerCase();
   it('matches normalize(NFC).toLowerCase()', () => {
     const inputs = [
-      '', 'Shattered Coast', 'ABC xyz 123', 'Café', 'Café', 'CAFÉ', 'Å', 'Å',
-      'K', 'Ångström', 'ΟΔΥΣΣΕΥΣ', 'ΑΣ',
-      'Σ', 'ΑΣ.', 'ΑΣ Β', 'AΣ́', 'ΣΑ', 'ᾼΣ',
-      'İ', 'İstanbul', 'I', 'ı', 'ß', 'ẞ', 'STRAẞE', 'ǅ', 'Ǆ',
-      'ᎠᎡᎢ', 'ꭰ', '\u{10400}\u{10401}', '\u{10428}', 'ＡＢＣ',
-      'ａ', '漢字', 'あア', 'ԱԲ', 'АБВ', 'Ἀ',
-      'ⅠⅡ', 'Ⓐ', 'a\u{1F30A}B', 'ͅ', 'ẛ̣', 'क़',
+      '', 'Shattered Coast', 'ABC xyz 123', 'Caf\u00e9', 'Cafe\u0301', 'CAFE\u0301', 'A\u030a', '\u212b',
+      '\u212a', '\u00c5ngstr\u00f6m', '\u039f\u0394\u03a5\u03a3\u03a3\u0395\u03a5\u03a3', '\u0391\u03a3',
+      '\u03a3', '\u0391\u03a3.', '\u0391\u03a3 \u0392', 'A\u03a3\u0301', '\u03a3\u0391', '\u0391\u0345\u03a3',
+      '\u0130', '\u0130stanbul', 'I', '\u0131', '\u00df', '\u1e9e', 'STRA\u1e9eE', '\u01c5', '\u01c4',
+      '\u13a0\u13a1\u13a2', '\uab70', '\u{10400}\u{10401}', '\u{10428}', '\uff21\uff22\uff23',
+      '\uff41', '\u6f22\u5b57', '\u3042\u30a2', '\u0531\u0532', '\u0410\u0411\u0412', '\u1f08',
+      '\u2160\u2161', '\u24b6', 'a\u{1F30A}B', '\u0345', '\u1e9b\u0323', '\u0958',
     ];
     const cases = inputs.map((input) => ({ input, expected: fold(input) }));
     const changed: [number, string][] = [];
@@ -104,9 +119,9 @@ describe('ECMAScript white space and TextDecoder', () => {
       return { cp, space: /\s/u.test(ch), trims: `${ch}x${ch}`.trim() === 'x' };
     });
     const trimInputs = [
-      '', ' ', '  x  ', '\tx\n', '﻿x﻿', '\u0085x\u0085', '᠎x᠎', '​x​',
-      '  x y 　', ' x ', 'x y', '\u{1F30A} wave \u{1F30A}', '  x ',
-      '\u000Bx\u000C', '\r\nx\r\n', ' x ', ' x',
+      '', ' ', '  x  ', '\tx\n', '\ufeffx\ufeff', '\u0085x\u0085', '\u180ex\u180e', '\u200bx\u200b',
+      '\u00a0 x y \u3000', '\u2028x\u2029', 'x y', '\u{1F30A} wave \u{1F30A}', '\u2000\u2001x\u200a',
+      '\u000Bx\u000C', '\r\nx\r\n', '\u202fx\u205f', '\u1680x',
     ];
     const trim = trimInputs.map((input) => ({ input, expected: input.trim() }));
     const raw: number[][] = [
