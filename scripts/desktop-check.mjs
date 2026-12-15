@@ -28,6 +28,8 @@ const steps = [
   ['cargo clippy', 'cargo', ['clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings'], repo],
   ['cargo test', 'cargo', ['test', '--workspace', '--all-features'], repo],
   ['cargo deny check', 'cargo', ['deny', 'check'], repo],
+  ['core boundary script tests', 'node', ['--test', 'scripts/check-core-boundary.node-test.mjs'], repo],
+  ['core boundary canaries', 'node', ['scripts/check-core-boundary.mjs', '.'], repo],
 ];
 
 for (const [name, cmd, args, cwd] of steps) {

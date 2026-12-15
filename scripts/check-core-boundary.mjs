@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Usage: node scripts/check-core-boundary.mjs <repo root> [--drop <disallowed path>]
+//
+// Proves that purana-core's boundary checks (spec D-12 items 2 and 3) can fail. In a temporary
+// directory outside the repo it builds a one-crate workspace named purana-core, with a copy of
+// crates/core/clippy.toml and the root lint table, and for each canary writes a lib.rs with one
+// forbidden call: `cargo clippy -- -D warnings` must fail and print the D-12 reason text. A control
+// lib.rs with no call must pass. In a second temporary workspace with a copy of deny.toml, a
+// rusqlite dependency and a tauri dependency of purana-core must each make `cargo deny check bans`
+// fail, and a rusqlite dev-dependency must too, and an index-db dev-dependency must not. The dependencies are local stub crates, so the
+// deny half needs no registry; a Cargo.toml with dependencies still needs cargo-deny installed.
+// Touches no repo file. Exit 1 if any canary passes or the control fails.
+//
+// Mapping from boundary.test.ts (the TypeScript import boundary): the canaries here are the Rust
+// equivalent of its "rejects Node built-ins", "rejects Electron" and "rejects @tauri-apps/*"
+// blocks, and the control is "allows pure imports". "Applies the boundary to .tsx, .mts, .cts
+// files" has no Rust equivalent (there is one source file kind).
+//
+// --drop <path> is a debug flag: it removes that entry from the temporary copy of the clippy file
+// first, so the matching canary must report as not caught and the script must exit 1.
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const REASON =
+  'Core reaches the outside only through its traits; time and randomness come from Platform.';
+
+export const CANARIES = [
+  { path: 'std::fs::read', code: 'pub fn f() { let _ = std::fs::read("x"); }' },
+  { path: 'std::fs::write', code: 'pub fn f() { let _ = std::fs::write("x", "y"); }' },
+  { path: 'std::env::var', code: 'pub fn f() { let _ = std::env::var("X"); }' },
+  { path: 'std::time::SystemTime::now', code: 'pub fn f() { let _ = std::time::SystemTime::now(); }' },
+  { path: 'std::time::Instant::now', code: 'pub fn f() { let _ = std::time::Instant::now(); }' },
+  { path: 'std::process::Command::new', code: 'pub fn f() { let _ = std::process::Command::new("x"); }' },
+  {
+    path: 'std::net::TcpStream::connect',
+    code: 'pub fn f() { let _ = std::net::TcpStream::connect("127.0.0.1:1"); }',
+  },
+  { path: 'std::fs::File', code: 'pub fn f(_file: Option<std::fs::File>) {}' },
+];
+
+export const CONTROL = 'pub fn f() -> u32 {\n    1\n}\n';
+
+export const DENY_CASES = [
+  { name: 'rusqlite dependency', section: 'dependencies', dep: 'rusqlite', expectFail: true },
+  { name: 'tauri dependency', section: 'dependencies', dep: 'tauri', expectFail: true },
+  // Verified with cargo-deny 0.22.0: deny.toml has no exclude-dev, so a direct rusqlite dev-dependency
+  // is refused too (stricter than the plan's guess). The dev-dependency the spec allows is index-db,
+  // whose own rusqlite dependency passes through the wrapper entry.
+  { name: 'rusqlite dev-dependency', section: 'dev-dependencies', dep: 'rusqlite', expectFail: true },
+  { name: 'index-db dev-dependency', section: 'dev-dependencies', dep: 'index-db', expectFail: false },
+];
+
+// A canary is caught when clippy fails and names both the disallowed path and the D-12 reason.
+export function judgeClippy(canary, { status, output }) {
+  const caught = status !== 0 && output.includes(canary.path) && output.includes(REASON);
+  return { caught };
+}
+
+export function judgeDeny(testCase, { status }) {
+  return testCase.expectFail ? status !== 0 : status === 0;
+}
+
+// Removes the one line of a clippy.toml that lists exactly this path.
+export function dropEntry(text, path) {
+  const needle = `path = "${path}"`;
+  const lines = text.split('\n');
+  const kept = lines.filter((l) => !l.includes(needle));
+  if (kept.length === lines.length) throw new Error(`--drop: entry ${path} not found in clippy.toml`);
+  return kept.join('\n');
+}
+
+export function parseArgs(argv) {
+  let root = null;
+  let drop = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--drop') drop = argv[++i] ?? null;
+    else if (root === null) root = argv[i];
+  }
+  if (root === null) throw new Error('usage: node scripts/check-core-boundary.mjs <repo root> [--drop <path>]');
+  return { root, drop };
+}
+
+// The `[workspace.lints.*]` tables of a root Cargo.toml, as text.
+export function workspaceLints(toml) {
+  const start = toml.indexOf('[workspace.lints');
+  if (start < 0) throw new Error('no [workspace.lints] table in the root Cargo.toml');
+  return toml.slice(start);
+}
+
+const HEADER = '# SPDX-License-Identifier: AGPL-3.0-or-later\n';
+
+function run(cmd, args, cwd, env = {}) {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
+  if (r.error) throw new Error(`could not run ${cmd}: ${r.error.message}`);
+  return { status: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+}
+
+function clippyHalf(root, drop, tmp) {
+  const dir = join(tmp, 'clippy');
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  const rootToml = readFileSync(join(root, 'Cargo.toml'), 'utf8');
+  writeFileSync(
+    join(dir, 'Cargo.toml'),
+    `${HEADER}[package]\nname = "purana-core"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n\n` +
+      `[lib]\nname = "purana_core"\n\n[lints]\nworkspace = true\n\n[workspace]\nresolver = "3"\n\n${workspaceLints(rootToml)}`,
+  );
+  let clippy = readFileSync(join(root, 'crates', 'core', 'clippy.toml'), 'utf8');
+  if (drop) clippy = dropEntry(clippy, drop);
+  writeFileSync(join(dir, 'clippy.toml'), clippy);
+  const env = { CARGO_TARGET_DIR: join(tmp, 'target') };
+  const lib = join(dir, 'src', 'lib.rs');
+  const clippyRun = () => run('cargo', ['clippy', '--offline', '--', '-D', 'warnings'], dir, env);
+
+  let failures = 0;
+  writeFileSync(lib, CONTROL);
+  const control = clippyRun();
+  if (control.status === 0) console.log('ok    control (no forbidden call) passes');
+  else {
+    failures++;
+    console.log('FAIL  control (no forbidden call) did not pass');
+    console.log(control.output);
+  }
+  for (const canary of CANARIES) {
+    writeFileSync(lib, `${canary.code}\n`);
+    const r = clippyRun();
+    if (judgeClippy(canary, r).caught) console.log(`ok    caught ${canary.path}`);
+    else {
+      failures++;
+      console.log(`FAIL  not caught: ${canary.path} (clippy exit ${r.status})`);
+    }
+  }
+  return failures;
+}
+
+function denyHalf(root, tmp) {
+  const dir = join(tmp, 'deny');
+  const core = join(dir, 'purana-core');
+  mkdirSync(join(core, 'src'), { recursive: true });
+  for (const stub of ['rusqlite', 'tauri', 'index-db']) {
+    mkdirSync(join(dir, stub, 'src'), { recursive: true });
+    const deps = stub === 'index-db' ? '\n[dependencies]\nrusqlite = { path = "../rusqlite" }\n' : '';
+    writeFileSync(
+      join(dir, stub, 'Cargo.toml'),
+      `[package]\nname = "${stub}"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n${deps}`,
+    );
+    writeFileSync(join(dir, stub, 'src', 'lib.rs'), '');
+  }
+  writeFileSync(join(core, 'src', 'lib.rs'), '');
+  writeFileSync(join(dir, 'Cargo.toml'), '[workspace]\nresolver = "3"\nmembers = ["purana-core"]\n');
+  copyFileSync(join(root, 'deny.toml'), join(dir, 'deny.toml'));
+  const env = { CARGO_TARGET_DIR: join(tmp, 'target') };
+
+  let failures = 0;
+  const cases = [{ name: 'control (no dependency)', section: null, expectFail: false }, ...DENY_CASES];
+  for (const c of cases) {
+    const dep = c.section ? `\n[${c.section}]\n${c.dep} = { path = "../${c.dep}" }\n` : '';
+    writeFileSync(
+      join(core, 'Cargo.toml'),
+      `[package]\nname = "purana-core"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n${dep}`,
+    );
+    const r = run('cargo', ['deny', '--offline', 'check', 'bans'], dir, env);
+    if (judgeDeny(c, r)) console.log(`ok    ${c.name}: ${c.expectFail ? 'refused' : 'allowed'}`);
+    else {
+      failures++;
+      console.log(`FAIL  ${c.name}: expected ${c.expectFail ? 'a refusal' : 'a pass'}, exit ${r.status}`);
+      console.log(r.output);
+    }
+  }
+  return failures;
+}
+
+function main() {
+  const { root, drop } = parseArgs(process.argv.slice(2));
+  const tmp = mkdtempSync(join(tmpdir(), 'purana-core-boundary-'));
+  let failures = 0;
+  try {
+    failures += clippyHalf(root, drop, tmp);
+    failures += denyHalf(root, tmp);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  if (failures > 0) {
+    console.error(`\ncore boundary: ${failures} canary check(s) failed`);
+    process.exit(1);
+  }
+  console.log('\ncore boundary: every canary caught');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();
