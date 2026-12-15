@@ -1,0 +1,54 @@
+[
+  {
+    "label": "add-entry",
+    "op": "write",
+    "path": "Notes/Added.md",
+    "content": "---\nid: 01JD0E000000000000000000N1\nvisibility: everyone\ntags: [fresh]\n---\n\nA new entry linking [[Saltmere]] and [[Harbour]].\n"
+  },
+  {
+    "label": "change-bom-crlf",
+    "op": "write",
+    "path": "People/Bom Crlf.md",
+    "content": "﻿---\r\nid: 01JD0E000000000000000000P1\r\ntemplate: npc\r\ntemplate_version: 1\r\nvisibility: everyone\r\nstatus: dead\r\nscore: 0.1\r\nratio: 1e21\r\n---\r\n\r\nChanged, still CRLF.\r\n"
+  },
+  {
+    "label": "rename-case-only",
+    "op": "rename",
+    "path": "Notes/Added.md",
+    "to": "Notes/added.md"
+  },
+  {
+    "label": "rename-gives-id-file-a-folder",
+    "op": "rename",
+    "path": "Notes/No Id.md",
+    "to": "Loose/No Id.md"
+  },
+  {
+    "label": "template-version-not-raised",
+    "op": "write",
+    "path": "templates/npc.yaml",
+    "content": "name: NPC\nversion: 1\nfolder: People\nfields:\n  - key: culture\n    kind: entry\n    label: Culture\n    relation: { label: Culture, inverse: People }\n  - key: status\n    kind: enum\n    label: Status\n    options: [alive, dead]\n    default: alive\n  - key: score\n    kind: number\n    label: Score\n  - key: ratio\n    kind: number\n    label: Ratio\n  - key: \"123\"\n    kind: text\n    label: Ledger number\n  - key: mood\n    kind: text\n    label: Mood\n"
+  },
+  {
+    "label": "template-version-raised",
+    "op": "write",
+    "path": "templates/npc.yaml",
+    "content": "name: NPC\nversion: 2\nfolder: People\nfields:\n  - key: culture\n    kind: entry\n    label: Culture\n    relation: { label: Culture, inverse: People }\n  - key: status\n    kind: enum\n    label: Status\n    options: [alive, dead]\n    default: alive\n  - key: score\n    kind: number\n    label: Score\n  - key: ratio\n    kind: number\n    label: Ratio\n  - key: \"123\"\n    kind: text\n    label: Ledger number\n  - key: mood\n    kind: text\n    label: Mood\n"
+  },
+  {
+    "label": "remove-conflict-copy",
+    "op": "remove",
+    "path": "Notes/Dup One (conflicted copy 2026-01-01).md"
+  },
+  {
+    "label": "remove-twin",
+    "op": "remove",
+    "path": "Notes/Twin B.md"
+  },
+  {
+    "label": "fix-invalid-yaml",
+    "op": "write",
+    "path": "Notes/Invalid Yaml.md",
+    "content": "---\nid: 01JD0E000000000000000000Y1\nvisibility: everyone\n---\n\nFixed.\n"
+  }
+]

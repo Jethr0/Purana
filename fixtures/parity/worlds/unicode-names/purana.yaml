@@ -1,0 +1,17 @@
+purana: 1
+name: The Shattered Coast (unicode names)
+language: en
+modules: {}
+viewers:
+  players:
+    - id: ana
+      name: Ana
+ids:
+  auto_assign: ask
+export:
+  targets:
+    - id: public
+      viewer: everyone
+      out: ../unicode-names-site
+  site_title: The Shattered Coast
+passthrough_keys: []

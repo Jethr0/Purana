@@ -1,0 +1,37 @@
+[
+  {
+    "label": "add-non-bmp",
+    "op": "write",
+    "path": "People/🐲 Dragon Scribe.md",
+    "content": "---\nid: 01JD0F000000000000000000F1\nvisibility: everyone\ntags: [🐲, ماء]\n---\n\nLinks to [[🐉 Drake]] and [[🐉 Edge]].\n"
+  },
+  {
+    "label": "change-drake",
+    "op": "write",
+    "path": "People/🐉 Drake.md",
+    "content": "---\nid: 01JD0F000000000000000000A1\nvisibility: everyone\ntemplate: person\ntemplate_version: 1\nepithet: Storm-caller\ntags: [海岸, नमक]\n---\n\nChanged. [[日本語]]\n"
+  },
+  {
+    "label": "rename-case-only",
+    "op": "rename",
+    "path": "Places/zeta.md",
+    "to": "Places/ZETA.md"
+  },
+  {
+    "label": "rename-nfc-to-nfd",
+    "op": "rename",
+    "path": "Places/Café.md",
+    "to": "Places/Café Quay.md"
+  },
+  {
+    "label": "rename-to-cjk-folder",
+    "op": "rename",
+    "path": "People/日本語.md",
+    "to": "人物/日本語.md"
+  },
+  {
+    "label": "remove-nfd",
+    "op": "remove",
+    "path": "Locations/Café.md"
+  }
+]

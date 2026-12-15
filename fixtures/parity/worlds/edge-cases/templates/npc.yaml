@@ -1,0 +1,22 @@
+name: NPC
+version: 1
+folder: People
+fields:
+  - key: culture
+    kind: entry
+    label: Culture
+    relation: { label: Culture, inverse: People }
+  - key: status
+    kind: enum
+    label: Status
+    options: [alive, dead]
+    default: alive
+  - key: score
+    kind: number
+    label: Score
+  - key: ratio
+    kind: number
+    label: Ratio
+  - key: "123"
+    kind: text
+    label: Ledger number

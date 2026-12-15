@@ -1,0 +1,25 @@
+purana: 1
+name: The Shattered Coast (edge cases)
+language: en
+modules: {}
+viewers:
+  players:
+    - id: ana
+      name: Ana
+    - id: bo
+      name: Bo
+  groups:
+    - id: party
+      name: The Party
+      members: [ana, bo]
+ids:
+  auto_assign: ask
+ignore:
+  - "Scratch/**"
+export:
+  targets:
+    - id: public
+      viewer: everyone
+      out: ../edge-cases-site
+  site_title: The Shattered Coast
+passthrough_keys: []

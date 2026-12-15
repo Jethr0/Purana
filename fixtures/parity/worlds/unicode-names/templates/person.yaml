@@ -1,0 +1,7 @@
+name: Person
+version: 1
+folder: People
+fields:
+  - key: epithet
+    kind: text
+    label: Epithet
