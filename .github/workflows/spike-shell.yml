@@ -60,7 +60,8 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             macOS)
-              echo "TAURI_APP=$PWD/spikes/tauri-shell/src-tauri/target/release/tauri-shell" >> "$GITHUB_ENV"
+              # The harness launches the .app bundle through LaunchServices so WebKit helpers are attributed to it.
+              echo "TAURI_APP=$(ls -d "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/macos/*.app)" >> "$GITHUB_ENV"
               echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/dmg/*.dmg)" >> "$GITHUB_ENV"
               echo "RUN_PREFIX=" >> "$GITHUB_ENV" ;;
             Linux)
@@ -75,7 +76,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then PREFIX="xvfb-run -a"; else PREFIX=""; fi
           $PREFIX node spikes/measure/measure.mjs --shell tauri --app "$TAURI_APP" --installer "$TAURI_INSTALLER" \
-            --world spikes/measure/out/pristine-world --out spikes/measure/out/tauri.json --contract
+            --world spikes/measure/out/pristine-world --out spikes/measure/out/tauri.json --build release --contract
       - uses: actions/upload-artifact@v4
         if: always()
         with:
