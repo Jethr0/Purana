@@ -19,7 +19,11 @@
 //!
 //! Aliases: on Unix the home and refused rules also compare file identities (device and inode)
 //! after canonicalising, so a macOS firmlink form (`/System/Volumes/Data/Users/...`) or a Linux
-//! bind mount of the same folder is refused too.
+//! bind mount of the same folder is refused too. A mount point (device differs from its parent's,
+//! such as `/System/Volumes/Data`) is a file-system root and is refused. Only the macOS firmlink
+//! form is exercised by tests; a Linux bind mount needs privileges a test cannot assume.
+//! On Windows the verbatim half of the symlink-or-UNC test has not run anywhere yet (gap until
+//! the Windows job runs it); on Unix that test passes through the identity check as well.
 //!
 //! Known gaps (later task): on Windows there is no file-identity comparison yet, so a refused
 //! folder given through a real UNC alias such as `\\localhost\C$\...` is not detected (the same
@@ -148,7 +152,10 @@ pub fn open_ambient_dir(path: &Path) -> Result<Dir, FsError> {
 
 /// Canonicalises a path that may not exist yet: the longest existing ancestor is resolved and
 /// the missing tail is appended. A missing tail containing `..` cannot be resolved lexically
-/// with certainty, so it is refused. A `.` is dropped by `Path::components` and so resolves
+/// with certainty, so it is refused. Any other error (a path component that is not a folder, or
+/// permission denied) is returned as an I/O error, so it blocks opening every world while that
+/// config path is unreadable: closed, but the caller sees `io.other`, not `world.root_refused`.
+/// A `.` is dropped by `Path::components` and so resolves
 /// lexically (correctly).
 fn canonical_lenient(path: &Path) -> Result<PathBuf, FsError> {
     let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
@@ -166,8 +173,8 @@ fn canonical_lenient(path: &Path) -> Result<PathBuf, FsError> {
                     tail.push(name);
                     cur = parent;
                 }
-                (Some(_), None) => return Err(refuse()),
-                // No existing ancestor (for example a drive or mount that does not exist).
+                // No existing ancestor (for example a drive or mount that does not exist), or
+                // a path ending in `..`.
                 _ => return Err(refuse()),
             },
             Err(e) => return Err(e),
@@ -197,18 +204,63 @@ fn id_chain(p: &Path) -> Vec<(u64, u64)> {
     p.ancestors().filter_map(file_id).collect()
 }
 
+/// True when the root is the root of a file system: a mount point, whose device differs from
+/// its parent's (for example `/System/Volumes/Data` or `/Volumes/X`). Always false off Unix,
+/// where the plain `parent().is_none()` check covers drive roots.
+fn is_mount_point(root: &Path) -> bool {
+    match (file_id(root), root.parent().and_then(file_id)) {
+        (Some(r), Some(p)) => r.0 != p.0,
+        _ => false,
+    }
+}
+
+/// True when the root is another view of a whole file system that holds the home or a refused
+/// folder (macOS `/System/Volumes/Data`, whose device matches its parent's): the same relative
+/// path under the root has the identity of the real one.
+fn mirrors_filesystem(root: &Path, home: Option<&Path>, refused: &[PathBuf]) -> bool {
+    home.into_iter()
+        .chain(refused.iter().map(PathBuf::as_path))
+        .any(|p| {
+            let Some(anchor) = p
+                .ancestors()
+                .find(|a| a.parent().is_some() && file_id(a).is_some())
+            else {
+                return false;
+            };
+            let Ok(rel) = anchor.strip_prefix("/") else {
+                return false;
+            };
+            file_id(&root.join(rel)) == file_id(anchor)
+        })
+}
+
 /// True when file identities show that the root is the home folder, or is inside or contains a
-/// refused folder, though the canonical paths differ (firmlink or bind-mount alias).
+/// refused folder, though the canonical paths differ (firmlink or bind-mount alias). A refused
+/// entry that does not exist yet still counts through its existing ancestors. Where identities
+/// exist (Unix) and an existing path cannot be identified (for example an unreadable folder),
+/// the answer is refuse.
 fn aliases_refusal(root: &Path, home: Option<&Path>, refused: &[PathBuf]) -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    // A root that cannot be identified is left to the open that follows, which reports why.
     let Some(root_id) = file_id(root) else {
         return false;
     };
+    if mirrors_filesystem(root, home, refused) {
+        return true;
+    }
     if home.and_then(file_id) == Some(root_id) {
         return true;
     }
     let root_chain = id_chain(root);
-    refused.iter().any(|r| {
-        file_id(r).is_some_and(|rid| root_chain.contains(&rid) || id_chain(r).contains(&root_id))
+    refused.iter().any(|r| match file_id(r) {
+        Some(rid) => root_chain.contains(&rid) || id_chain(r).contains(&root_id),
+        None => {
+            // Missing: judged through its existing ancestors. Existing but unidentifiable:
+            // fail closed.
+            canonical_dir(r).is_ok() || id_chain(r).contains(&root_id)
+        }
     })
 }
 
@@ -248,7 +300,7 @@ impl WorldScope {
         {
             return Err(refuse());
         }
-        if root_path.parent().is_none() {
+        if root_path.parent().is_none() || is_mount_point(&root_path) {
             return Err(refuse());
         }
         if home.as_deref() == Some(root_path.as_path()) {
@@ -449,6 +501,7 @@ mod tests {
         let (_t, b) = base();
         let home = canonical_dir(&dir(&b.join("home"))).unwrap();
         let Some(alias) = data_alias(&home) else {
+            eprintln!("skipped: /System/Volumes/Data is absent on this host");
             return;
         };
         let err = WorldScope::open(&alias, Some(&home), &[]).err().unwrap();
@@ -466,6 +519,7 @@ mod tests {
         let cfg = canonical_dir(&dir(&b.join("config"))).unwrap();
         let world = canonical_dir(&dir(&cfg.join("worlds").join("w"))).unwrap();
         let Some(alias) = data_alias(&world) else {
+            eprintln!("skipped: /System/Volumes/Data is absent on this host");
             return;
         };
         let err = WorldScope::open(&alias, None, std::slice::from_ref(&cfg))
@@ -478,6 +532,57 @@ mod tests {
         let err = WorldScope::open(&alias, None, std::slice::from_ref(&cfg))
             .err()
             .unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_refuses_a_root_containing_a_missing_refused_folder_through_a_firmlink_alias() {
+        let (_t, b) = base();
+        let b = canonical_dir(&b).unwrap();
+        let missing = b.join("purana-probe-missing");
+        let Some(alias) = data_alias(&b) else {
+            eprintln!("skipped: /System/Volumes/Data is absent on this host");
+            return;
+        };
+        let err = WorldScope::open(&alias, None, std::slice::from_ref(&missing))
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+        let alias = data_alias(b.parent().unwrap()).unwrap();
+        let err = WorldScope::open(&alias, None, std::slice::from_ref(&missing))
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_refuses_the_data_volume_root() {
+        let data = Path::new("/System/Volumes/Data");
+        if !data.exists() {
+            eprintln!("skipped: /System/Volumes/Data is absent on this host");
+            return;
+        }
+        let (_t, b) = base();
+        let cfg = canonical_dir(&b).unwrap().join("config");
+        let err = WorldScope::open(data, None, &[cfg]).err().unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_refuses_a_mount_point_root() {
+        // /dev is a mount point on Linux and macOS; skip where it is not.
+        let dev = Path::new("/dev");
+        let (Some(a), Some(b)) = (file_id(dev), file_id(Path::new("/"))) else {
+            return;
+        };
+        if a.0 == b.0 {
+            eprintln!("skipped: /dev is not a mount point on this host");
+            return;
+        }
+        let err = WorldScope::open(dev, None, &[]).err().unwrap();
         assert_eq!(err.code(), "fs.outside_world");
     }
 
