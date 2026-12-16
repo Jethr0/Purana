@@ -5,8 +5,8 @@
 //!
 //! Step 1 (identity API): `cap_fs_ext::MetadataExt` gives `dev` and `ino` on Unix and the volume
 //! serial and file index on Windows through a safe API, so no extra dependency is needed. On
-//! Windows it needs metadata read from an open file handle (it panics otherwise), so every
-//! identity here comes from `File::metadata`, never from `Dir::metadata`.
+//! Windows (cap-primitives 4.0.3) `Dir::symlink_metadata` is built from a handle opened with no
+//! access rights, so the identity fields are filled in and no data access is needed.
 //!
 //! Step 1c (`stat` mapping, macOS, `cap-std` 4.0.3): `link/x` where `link` is a symlink to a
 //! regular file outside the world is reported as `PermissionDenied` (the escape check), not as
@@ -31,7 +31,8 @@ pub struct FileInfo {
     pub path: String,
     pub size: u64,
     /// Nanoseconds divided by 1 000 000, truncating toward zero, in integer arithmetic. This is
-    /// `fs.statSync(p, { bigint: true }).mtimeNs / 1000000n`; core compares it with strict equality.
+    /// `fs.statSync(p, { bigint: true }).mtimeNs / 1000000n`; core compares it with strict
+    /// equality.
     pub mtime_ms: i64,
 }
 
@@ -57,31 +58,16 @@ fn map_err(e: &std::io::Error, rel: &str) -> FsError {
     }
 }
 
-/// The identity of the regular file at `name`, read without following a link and without
-/// opening it for data, so a FIFO, a link or an unreadable file there can neither block nor fail
-/// the call. `None` when the entry is missing or is not a regular file (such an entry can never
-/// be the index; index-db refuses links at these names, spec D-5 item 1).
-#[cfg(unix)]
+/// The identity of the regular file at `name`, from a no-follow stat, so a FIFO, a link, a
+/// directory or an unreadable file there can neither block nor fail the call. On Windows
+/// cap-primitives builds this metadata from a handle opened with no access rights and backup
+/// semantics, so a directory or junction at the name is fine. `None` when the entry is missing or
+/// is not a regular file (such an entry can never be the index; index-db refuses links at these
+/// names, spec D-5 item 1).
 fn index_identity(purana: &Dir, name: &str) -> Result<Option<(u64, u64)>, std::io::Error> {
     match purana.symlink_metadata(name) {
         Ok(m) if m.is_file() => Ok(Some((m.dev(), m.ino()))),
         Ok(_) => Ok(None),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Windows: the identity comes from a handle opened without following reparse points.
-#[cfg(windows)]
-fn index_identity(purana: &Dir, name: &str) -> Result<Option<(u64, u64)>, std::io::Error> {
-    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-    let mut opts = cap_std::fs::OpenOptions::new();
-    opts.read(true).follow(FollowSymlinks::No);
-    match purana.open_with(name, &opts) {
-        Ok(f) => {
-            let m = f.metadata()?;
-            Ok(m.is_file().then(|| (m.dev(), m.ino())))
-        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -181,7 +167,7 @@ fn resolve(scope: &WorldScope, rel: &str, stat: bool) -> Result<Target, FsError>
 fn read_capped(scope: &WorldScope, rel: &str, cap: u64) -> Result<Vec<u8>, FsError> {
     match resolve(scope, rel, false)? {
         Target::Missing => Err(FsError::NotFound(rel.to_string())),
-        Target::NotAFile => Err(FsError::Io(ErrorKind::IsADirectory)),
+        Target::NotAFile => Err(FsError::Io(ErrorKind::InvalidInput)),
         Target::File(file) => {
             let mut buf = Vec::new();
             let mut limited = file.take(cap.saturating_add(1));
@@ -197,8 +183,11 @@ fn read_capped(scope: &WorldScope, rel: &str, cap: u64) -> Result<Vec<u8>, FsErr
 }
 
 /// Reads a whole file. Case-exact on the last segment only (like adapter-node's `exactName`, so
-/// `people/Maren Vos.md` resolves on a case-folding file system when the folder is `People/`); a missing file is `fs.not_found`; anything that leaves the
-/// world, an unreadable or non-directory ancestor included, is `fs.outside_world`.
+/// `people/Maren Vos.md` resolves on a case-folding file system when the folder is `People/`).
+/// A missing file is `fs.not_found`. Anything that leaves the world, an unreadable or
+/// non-directory ancestor included, is `fs.outside_world`. An unreadable `.purana` folder also
+/// gives `fs.outside_world` for every read: that fails closed. `exact_name` lists the parent on
+/// every call (parity with adapter-node, O(n) per call); note it for the benchmarks.
 pub fn read(scope: &WorldScope, rel: &str) -> Result<Vec<u8>, FsError> {
     read_capped(scope, rel, MAX_READ_BYTES)
 }
@@ -225,7 +214,7 @@ pub fn stat(scope: &WorldScope, rel: &str) -> Result<Option<FileInfo>, FsError> 
 pub fn link_count(scope: &WorldScope, rel: &str) -> Result<u64, FsError> {
     match resolve(scope, rel, false)? {
         Target::Missing => Err(FsError::NotFound(rel.to_string())),
-        Target::NotAFile => Err(FsError::Io(ErrorKind::IsADirectory)),
+        Target::NotAFile => Err(FsError::Io(ErrorKind::InvalidInput)),
         Target::File(file) => {
             let m = file.metadata().map_err(|e| map_err(&e, rel))?;
             Ok(m.nlink())
@@ -393,6 +382,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn unreadable_purana_folder_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        put(&w, "a.md", b"hello");
+        let purana = w.root.join(".purana");
+        std::fs::create_dir_all(&purana).unwrap();
+        std::fs::set_permissions(&purana, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = read(&w.scope, "a.md");
+        std::fs::set_permissions(&purana, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Running as root can still read it; otherwise it fails closed.
+        if let Err(e) = r {
+            assert_eq!(e.code(), "fs.outside_world");
+        }
+    }
+
+    #[test]
+    fn directory_at_an_index_name_does_not_break_reads() {
+        let w = world();
+        put(&w, "a.md", b"hello");
+        let purana = w.root.join(".purana");
+        std::fs::create_dir_all(purana.join("index.sqlite-journal")).unwrap();
+        std::fs::create_dir_all(purana.join("index.sqlite-wal")).unwrap();
+        assert_eq!(read(&w.scope, "a.md").unwrap(), b"hello");
+        assert_eq!(stat(&w.scope, "a.md").unwrap().unwrap().size, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn odd_entries_at_index_names_do_not_break_reads() {
         use std::os::unix::fs::PermissionsExt;
         let w = world();
@@ -550,40 +567,24 @@ mod tests {
         assert!(stat(&w.scope, "Alias/a.md").unwrap().is_some());
     }
 
-    /// 8.3 names, only where `fsutil 8dot3name query` shows them enabled; otherwise a gap.
+    /// 8.3 names, only where the real `dir /x` listings show them; otherwise a gap.
     #[cfg(windows)]
     fn short_names_are_refused(w: &World) {
-        let q = std::process::Command::new("fsutil")
-            .args(["8dot3name", "query"])
-            .arg(&w.root)
-            .output();
-        let text = q
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default();
-        let enabled = text.contains("is 0") || text.contains("Enabled");
-        let dir = std::process::Command::new("cmd")
-            .arg("/c")
-            .arg("dir")
-            .arg("/x")
-            .arg(w.root.join(".purana").parent().unwrap())
-            .output();
-        let listing = dir
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_uppercase())
-            .unwrap_or_default();
-        if !enabled || !listing.contains("PURANA~1") {
+        let listing_of = |p: std::path::PathBuf| {
+            std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("dir")
+                .arg("/x")
+                .arg(p)
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_uppercase())
+                .unwrap_or_default()
+        };
+        if !listing_of(w.root.clone()).contains("PURANA~1") {
             eprintln!("skipped (gap): 8.3 short names are not enabled on this volume");
             return;
         }
-        let sub = std::process::Command::new("cmd")
-            .arg("/c")
-            .arg("dir")
-            .arg("/x")
-            .arg(w.root.join(".purana"))
-            .output();
-        let sub = sub
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_uppercase())
-            .unwrap_or_default();
-        if !sub.contains("INDEX~1.SQL") {
+        if !listing_of(w.root.join(".purana")).contains("INDEX~1.SQL") {
             eprintln!("skipped (gap): the index has no 8.3 short name here");
             return;
         }
