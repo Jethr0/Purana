@@ -57,11 +57,43 @@ fn map_err(e: &std::io::Error, rel: &str) -> FsError {
     }
 }
 
+/// The identity of the regular file at `name`, read without following a link and without
+/// opening it for data, so a FIFO, a link or an unreadable file there can neither block nor fail
+/// the call. `None` when the entry is missing or is not a regular file (such an entry can never
+/// be the index; index-db refuses links at these names, spec D-5 item 1).
+#[cfg(unix)]
+fn index_identity(purana: &Dir, name: &str) -> Result<Option<(u64, u64)>, std::io::Error> {
+    match purana.symlink_metadata(name) {
+        Ok(m) if m.is_file() => Ok(Some((m.dev(), m.ino()))),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Windows: the identity comes from a handle opened without following reparse points.
+#[cfg(windows)]
+fn index_identity(purana: &Dir, name: &str) -> Result<Option<(u64, u64)>, std::io::Error> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    let mut opts = cap_std::fs::OpenOptions::new();
+    opts.read(true).follow(FollowSymlinks::No);
+    match purana.open_with(name, &opts) {
+        Ok(f) => {
+            let m = f.metadata()?;
+            Ok(m.is_file().then(|| (m.dev(), m.ino())))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The identities (device and inode, or volume serial and file index) of the index files that
 /// exist right now. Read on every call: `-wal` and `-shm` appear later and `reset_index` makes a
-/// new file, so identities recorded when the scope opened would go stale.
-fn reserved_ids(scope: &WorldScope) -> Result<Vec<(u64, u64)>, FsError> {
-    let outside = || FsError::OutsideWorld(String::new());
+/// new file, so identities recorded when the scope opened would go stale. A symlinked `.purana`
+/// gives no identities; that is safe only because index-db refuses a link at `.purana` (spec D-5
+/// items 1 and 7).
+fn reserved_ids(scope: &WorldScope, rel: &str) -> Result<Vec<(u64, u64)>, FsError> {
+    let outside = || FsError::OutsideWorld(rel.to_string());
     let purana = match scope.root_dir().open_dir_nofollow(".purana") {
         Ok(d) => d,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -71,12 +103,9 @@ fn reserved_ids(scope: &WorldScope) -> Result<Vec<(u64, u64)>, FsError> {
     };
     let mut ids = Vec::new();
     for name in INDEX_NAMES {
-        match purana.open(name) {
-            Ok(f) => {
-                let m = f.metadata().map_err(|_| outside())?;
-                ids.push((m.dev(), m.ino()));
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
+        match index_identity(&purana, name) {
+            Ok(Some(id)) => ids.push(id),
+            Ok(None) => {}
             Err(_) => return Err(outside()),
         }
     }
@@ -139,7 +168,11 @@ fn resolve(scope: &WorldScope, rel: &str, stat: bool) -> Result<Target, FsError>
         Err(e) => return Err(map_err(&e, rel)),
     }
     let m = file.metadata().map_err(|e| map_err(&e, rel))?;
-    if reserved_ids(scope)?.contains(&(m.dev(), m.ino())) {
+    if !m.is_file() {
+        // Swapped for something else between the check and the open.
+        return Ok(Target::NotAFile);
+    }
+    if reserved_ids(scope, rel)?.contains(&(m.dev(), m.ino())) {
         return Err(FsError::ReservedPath(rel.to_string()));
     }
     Ok(Target::File(file))
@@ -163,7 +196,8 @@ fn read_capped(scope: &WorldScope, rel: &str, cap: u64) -> Result<Vec<u8>, FsErr
     }
 }
 
-/// Reads a whole file. Case-exact; a missing file is `fs.not_found`; anything that leaves the
+/// Reads a whole file. Case-exact on the last segment only (like adapter-node's `exactName`, so
+/// `people/Maren Vos.md` resolves on a case-folding file system when the folder is `People/`); a missing file is `fs.not_found`; anything that leaves the
 /// world, an unreadable or non-directory ancestor included, is `fs.outside_world`.
 pub fn read(scope: &WorldScope, rel: &str) -> Result<Vec<u8>, FsError> {
     read_capped(scope, rel, MAX_READ_BYTES)
@@ -334,6 +368,67 @@ mod tests {
     }
 
     #[test]
+    fn stat_mtime_ms_comes_from_the_real_file() {
+        let w = world();
+        put(&w, "a.md", b"x");
+        let t = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(w.root.join("a.md"))
+            .unwrap();
+        f.set_modified(t).unwrap();
+        drop(f);
+        let info = stat(&w.scope, "a.md").unwrap().unwrap();
+        // File systems that store coarser times give a truncated value; derive the expectation
+        // from the same file through std.
+        let want = mtime_ms(
+            std::fs::metadata(w.root.join("a.md"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+        );
+        assert_eq!(info.mtime_ms, want);
+        assert!((1_700_000_000_000..=1_700_000_000_123).contains(&info.mtime_ms));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn odd_entries_at_index_names_do_not_break_reads() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        put(&w, "a.md", b"hello");
+        let outside = w.root.parent().unwrap().join("outside.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        let purana = w.root.join(".purana");
+        std::fs::create_dir_all(&purana).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(purana.join("index.sqlite-journal"))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(made, "mkfifo is needed for this test");
+        std::os::unix::fs::symlink(&outside, purana.join("index.sqlite-shm")).unwrap();
+        std::fs::write(purana.join("index.sqlite-wal"), b"w").unwrap();
+        std::fs::set_permissions(
+            purana.join("index.sqlite-wal"),
+            std::fs::Permissions::from_mode(0o200),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = w.root.clone();
+        std::thread::spawn(move || {
+            let scope = WorldScope::open(&root, None, &[]).unwrap();
+            let r = (read(&scope, "a.md"), stat(&scope, "a.md"));
+            let _ = tx.send(r);
+        });
+        let (r, s) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("read hung on an odd entry at an index name");
+        assert_eq!(r.unwrap(), b"hello");
+        assert_eq!(s.unwrap().unwrap().size, 5);
+    }
+
+    #[test]
     fn ancestor_not_a_directory_fails_closed() {
         let w = world();
         put(&w, "People", b"a file");
@@ -370,10 +465,11 @@ mod tests {
         put(&w, "Locked/x.md", b"x");
         let dir = w.root.join("Locked");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let privileged = std::fs::read_dir(&dir).is_ok();
         let r = read(&w.scope, "Locked/x.md");
         let s = stat(&w.scope, "Locked/x.md");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if std::fs::read_dir(&dir).is_ok() && r.is_ok() {
+        if privileged {
             eprintln!("skipped: running with privileges that ignore directory modes");
             return;
         }
@@ -400,6 +496,50 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn outside_with_file(w: &World) -> PathBuf {
+        let outside = w.root.parent().unwrap().join("Outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("o.md"), b"secret").unwrap();
+        outside
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_directory_symlink_leaving_world_is_refused_for_read_and_stat() {
+        let w = world();
+        let outside = outside_with_file(&w);
+        if std::os::windows::fs::symlink_dir(&outside, w.root.join("link")).is_err() {
+            eprintln!("skipped (gap): directory symlinks need a privilege this runner lacks");
+            return;
+        }
+        assert_eq!(code(read(&w.scope, "link/o.md")), "fs.outside_world");
+        assert_eq!(
+            stat(&w.scope, "link/o.md").unwrap_err().code(),
+            "fs.outside_world"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_junction_leaving_world_is_refused_for_read_and_stat() {
+        let w = world();
+        let outside = outside_with_file(&w);
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(w.root.join("link"))
+            .arg(&outside)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(made, "mklink /J must work without privileges");
+        assert_eq!(code(read(&w.scope, "link/o.md")), "fs.outside_world");
+        assert_eq!(
+            stat(&w.scope, "link/o.md").unwrap_err().code(),
+            "fs.outside_world"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_staying_inside_is_allowed() {
@@ -408,6 +548,53 @@ mod tests {
         std::os::unix::fs::symlink("Real", w.root.join("Alias")).unwrap();
         assert_eq!(read(&w.scope, "Alias/a.md").unwrap(), b"inside");
         assert!(stat(&w.scope, "Alias/a.md").unwrap().is_some());
+    }
+
+    /// 8.3 names, only where `fsutil 8dot3name query` shows them enabled; otherwise a gap.
+    #[cfg(windows)]
+    fn short_names_are_refused(w: &World) {
+        let q = std::process::Command::new("fsutil")
+            .args(["8dot3name", "query"])
+            .arg(&w.root)
+            .output();
+        let text = q
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let enabled = text.contains("is 0") || text.contains("Enabled");
+        let dir = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("dir")
+            .arg("/x")
+            .arg(w.root.join(".purana").parent().unwrap())
+            .output();
+        let listing = dir
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_uppercase())
+            .unwrap_or_default();
+        if !enabled || !listing.contains("PURANA~1") {
+            eprintln!("skipped (gap): 8.3 short names are not enabled on this volume");
+            return;
+        }
+        let sub = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("dir")
+            .arg("/x")
+            .arg(w.root.join(".purana"))
+            .output();
+        let sub = sub
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_uppercase())
+            .unwrap_or_default();
+        if !sub.contains("INDEX~1.SQL") {
+            eprintln!("skipped (gap): the index has no 8.3 short name here");
+            return;
+        }
+        assert_eq!(
+            code(read(&w.scope, "PURANA~1/INDEX~1.SQL")),
+            "fs.reserved_path"
+        );
+        assert_eq!(
+            stat(&w.scope, "PURANA~1/INDEX~1.SQL").unwrap_err().code(),
+            "fs.reserved_path"
+        );
     }
 
     #[test]
@@ -430,11 +617,8 @@ mod tests {
                 "{rel}"
             );
         }
-        if cfg!(windows) {
-            // 8.3 short names are checked only where `fsutil 8dot3name query` shows them enabled;
-            // the Windows job reports the skip as a gap when they are not.
-            eprintln!("skipped: 8.3 names are not exercised here");
-        }
+        #[cfg(windows)]
+        short_names_are_refused(&w);
         // A case-folding file system (APFS) opens the long-s form as the index itself.
         let long_s = Path::new(&w.root)
             .join(".purana")
