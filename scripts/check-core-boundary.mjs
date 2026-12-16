@@ -8,7 +8,8 @@
 // forbidden call: `cargo clippy -- -D warnings` must fail, name that disallowed method or type
 // and print the D-12 reason text. A control lib.rs with no call must pass. In a second temporary
 // workspace with a copy of deny.toml, a rusqlite dependency, a tauri dependency and a rusqlite
-// dev-dependency of purana-core must each make `cargo deny check bans` fail and name the banned
+// dev-dependency of purana-core (refused because deny.toml's rusqlite ban has
+// wrappers = ["index-db"]; stricter than the plan text, accepted) must each make `cargo deny check bans` fail and name the banned
 // crate, and an index-db dev-dependency must pass. The dependencies are local stub crates, so the
 // deny half needs no registry and runs with --offline. cargo-deny must be installed.
 // Touches no repo file. Exit 1 if any canary passes or the control fails.
@@ -18,8 +19,10 @@
 // blocks, and the control is "allows pure imports". The other blocks:
 // - "Applies the boundary to .tsx, .mts, .cts files": no Rust equivalent (one source file kind).
 // - "Rejects other import forms" (re-exports, side-effect imports): no Rust equivalent. Clippy
-//   matches the resolved definition path, so a `pub use` re-export or an alias resolves to the
-//   same item and is caught like a direct call.
+//   matches the resolved definition path, so a call through an alias or a re-export is caught.
+//   A bare `pub use std::fs::read;` is NOT flagged by itself (clippy fires only where the
+//   re-exported item is used), so REEXPORT_CANARY re-exports it and then calls it, and that must
+//   fail clippy.
 // - "Rejects dynamic imports and import types": no Rust equivalent, Rust has no dynamic import.
 // - "Does not restrict packages whose subpaths share a builtin name": SHADOW_CONTROL, a local
 //   `mod fs` that must pass clippy.
@@ -50,6 +53,13 @@ export const CANARIES = [
   },
   { path: 'std::fs::File', kind: 'type', code: 'pub fn f(_file: Option<std::fs::File>) {}' },
 ];
+
+// A re-exported disallowed method, then called through the re-export.
+export const REEXPORT_CANARY = {
+  path: 'std::fs::read',
+  kind: 'method',
+  code: 'pub use std::fs::read as read_file;\npub fn f() { let _ = read_file("x"); }',
+};
 
 export const CONTROL = 'pub fn f() -> u32 {\n    1\n}\n';
 
@@ -176,13 +186,14 @@ function clippyHalf(root, drop, tmp) {
       console.log(control.output);
     }
   }
-  for (const canary of CANARIES) {
+  for (const canary of [...CANARIES, REEXPORT_CANARY]) {
     write(`${canary.code}\n`);
     const r = clippyRun();
-    if (judgeClippy(canary, r).caught) console.log(`ok    caught ${canary.path}`);
+    const label = canary === REEXPORT_CANARY ? `${canary.path} via re-export` : canary.path;
+    if (judgeClippy(canary, r).caught) console.log(`ok    caught ${label}`);
     else {
       failures++;
-      console.log(`FAIL  not caught: ${canary.path} (clippy exit ${r.status})`);
+      console.log(`FAIL  not caught: ${label} (clippy exit ${r.status})`);
     }
   }
   return failures;

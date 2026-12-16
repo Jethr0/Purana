@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 
 import {
   CANARIES,
+  REEXPORT_CANARY,
   DENY_CASES,
   REASON,
   SHADOW_CONTROL,
@@ -41,6 +42,10 @@ describe('canary list', () => {
   });
   it('marks std::fs::File as a type and the rest as methods', () => {
     for (const c of CANARIES) assert.equal(c.kind, c.path === 'std::fs::File' ? 'type' : 'method', c.path);
+  });
+  it('has a re-export canary that calls the re-exported method', () => {
+    assert.ok(REEXPORT_CANARY.code.includes('pub use std::fs::read'));
+    assert.ok(REEXPORT_CANARY.code.includes('read_file("x")'));
   });
   it('lists the four dependency cases', () => {
     assert.deepEqual(
