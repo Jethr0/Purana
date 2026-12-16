@@ -27,10 +27,11 @@
 //!
 //! Known gaps: a Linux bind mount inside a non-aliased ancestor has the same shape as the macOS
 //! data-volume ancestor case (root contains a bind mount of a refused folder) and is not
-//! detected; a Windows volume mounted on a folder is not refused. Later task: on Windows there is no file-identity comparison yet, so a refused
-//! folder given through a real UNC alias such as `\\localhost\C$\...` is not detected (the same
-//! comparison, using the volume serial and file index, will close it), and a refused entry under
-//! a dangling symlink is not resolved through the link.
+//! detected; a Windows volume mounted on a folder is not refused. Later task: on Windows there
+//! is no file-identity comparison yet, so a refused folder given through a real UNC alias such
+//! as `\\localhost\C$\...` is not detected (the same comparison, using the volume serial and
+//! file index, will close it), and a refused entry under a dangling symlink is not resolved
+//! through the link.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -230,19 +231,23 @@ fn data_volume_alias(p: &Path) -> Option<PathBuf> {
 /// folder (macOS `/System/Volumes/Data`, whose device matches its parent's): the same relative
 /// path under the root has the identity of the real one. Also true when the root is an ancestor
 /// of the data-volume form of the home or of a refused folder (`/System/Volumes`, `/System`),
-/// which reaches them through the firmlink, and when a root inside the data volume lies under
-/// the alias of a refused folder.
-fn mirrors_filesystem(root: &Path, home: Option<&Path>, refused: &[PathBuf]) -> bool {
+/// which reaches them through the firmlink. That test compares identities, so the macOS
+/// `/.nofollow/` spelling of the same folder is caught too. The alias form is stricter than the
+/// canonical form: for home `/Users/u` it refuses `/System/Volumes/Data/Users`, though the plain
+/// `/Users` is refused only when a refused entry lies under it. A root inside the alias of a
+/// refused folder needs no branch of its own: the identity check in `aliases_refusal` covers it.
+fn mirrors_filesystem(
+    root: &Path,
+    root_id: (u64, u64),
+    home: Option<&Path>,
+    refused: &[PathBuf],
+) -> bool {
     let ancestor_of_alias = home
         .into_iter()
         .chain(refused.iter().map(PathBuf::as_path))
         .filter_map(data_volume_alias)
-        .any(|alias| alias.starts_with(root));
-    let inside_refused_alias = refused
-        .iter()
-        .filter_map(|r| data_volume_alias(r))
-        .any(|alias| root.starts_with(&alias));
-    if ancestor_of_alias || inside_refused_alias {
+        .any(|alias| alias.starts_with(root) || id_chain(&alias).contains(&root_id));
+    if ancestor_of_alias {
         return true;
     }
     home.into_iter()
@@ -274,7 +279,7 @@ fn aliases_refusal(root: &Path, home: Option<&Path>, refused: &[PathBuf]) -> boo
     let Some(root_id) = file_id(root) else {
         return false;
     };
-    if mirrors_filesystem(root, home, refused) {
+    if mirrors_filesystem(root, root_id, home, refused) {
         return true;
     }
     if home.and_then(file_id) == Some(root_id) {
@@ -297,8 +302,8 @@ fn refuse() -> FsError {
 
 impl WorldScope {
     /// Opens `root` as a world. Refuses (as `fs.outside_world`) a file-system root, the home
-    /// folder itself, any path in `refused` (entries must be folders), a root inside one of them and a root that contains
-    /// one. Nothing here reads the environment.
+    /// folder itself, any path in `refused` (entries must be folders), a root inside one of them
+    /// and a root that contains one. Nothing here reads the environment.
     pub fn open(
         root: &Path,
         home: Option<&Path>,
@@ -608,23 +613,23 @@ mod tests {
         let b = canonical_dir(&b).unwrap();
         let cfg = dir(&b.join("config"));
         let home = dir(&b.join("home"));
-        for root in ["/System/Volumes", "/System"] {
-            let err = WorldScope::open(Path::new(root), Some(&home), std::slice::from_ref(&cfg))
-                .err()
-                .unwrap();
-            assert_eq!(
-                err.code(),
-                "fs.outside_world",
-                "{root} with home and refused"
-            );
-            let err = WorldScope::open(Path::new(root), None, std::slice::from_ref(&cfg))
-                .err()
-                .unwrap();
-            assert_eq!(err.code(), "fs.outside_world", "{root} with refused");
-            let err = WorldScope::open(Path::new(root), Some(&home), &[])
-                .err()
-                .unwrap();
-            assert_eq!(err.code(), "fs.outside_world", "{root} with home");
+        let cases: [(&str, Option<&Path>, &[PathBuf]); 3] = [
+            ("home and refused", Some(&home), std::slice::from_ref(&cfg)),
+            ("refused", None, std::slice::from_ref(&cfg)),
+            ("home", Some(&home), &[]),
+        ];
+        for root in [
+            "/System/Volumes",
+            "/System",
+            "/.nofollow/System/Volumes",
+            "/.nofollow/System",
+        ] {
+            for (label, h, refused) in cases {
+                let Err(err) = WorldScope::open(Path::new(root), h, refused) else {
+                    panic!("{root} with {label} must be refused");
+                };
+                assert_eq!(err.code(), "fs.outside_world", "{root} with {label}");
+            }
         }
     }
 
