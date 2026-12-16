@@ -1,2 +1,0 @@
-# Keep every byte of these fixtures: CRLF, lone CR and BOM files must not be normalised.
-* -text

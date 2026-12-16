@@ -1,15 +1,21 @@
 [
   {
+    "label": "add-nfd",
+    "op": "write",
+    "path": "Locations/Cafe\u0301.md",
+    "content": "---\nid: 01JD0F000000000000000000C2\nvisibility: everyone\n---\n\nNFD name, same title once normalised.\n"
+  },
+  {
     "label": "add-non-bmp",
     "op": "write",
-    "path": "People/🐲 Dragon Scribe.md",
-    "content": "---\nid: 01JD0F000000000000000000F1\nvisibility: everyone\ntags: [🐲, ماء]\n---\n\nLinks to [[🐉 Drake]] and [[🐉 Edge]].\n"
+    "path": "People/\ud83d\udc32 Dragon Scribe.md",
+    "content": "---\nid: 01JD0F000000000000000000F1\nvisibility: everyone\ntags: [\ud83d\udc32, \u0645\u0627\u0621]\n---\n\nLinks to [[\ud83d\udc09 Drake]] and [[\ud83d\udc09 Edge]].\n"
   },
   {
     "label": "change-drake",
     "op": "write",
-    "path": "People/🐉 Drake.md",
-    "content": "---\nid: 01JD0F000000000000000000A1\nvisibility: everyone\ntemplate: person\ntemplate_version: 1\nepithet: Storm-caller\ntags: [海岸, नमक]\n---\n\nChanged. [[日本語]]\n"
+    "path": "People/\ud83d\udc09 Drake.md",
+    "content": "---\nid: 01JD0F000000000000000000A1\nvisibility: everyone\ntemplate: person\ntemplate_version: 1\nepithet: Storm-caller\ntags: [\u6d77\u5cb8, \u0928\u092e\u0915]\n---\n\nChanged. [[\u65e5\u672c\u8a9e]]\n"
   },
   {
     "label": "rename-case-only",
@@ -20,18 +26,18 @@
   {
     "label": "rename-nfc-to-nfd",
     "op": "rename",
-    "path": "Places/Café.md",
-    "to": "Places/Café Quay.md"
+    "path": "Places/Caf\u00e9.md",
+    "to": "Places/Cafe\u0301 Quay.md"
   },
   {
     "label": "rename-to-cjk-folder",
     "op": "rename",
-    "path": "People/日本語.md",
-    "to": "人物/日本語.md"
+    "path": "People/\u65e5\u672c\u8a9e.md",
+    "to": "\u4eba\u7269/\u65e5\u672c\u8a9e.md"
   },
   {
     "label": "remove-nfd",
     "op": "remove",
-    "path": "Locations/Café.md"
+    "path": "Locations/Cafe\u0301.md"
   }
 ]

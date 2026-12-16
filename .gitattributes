@@ -6,3 +6,5 @@
 *.gif binary
 *.ico binary
 *.sqlite binary
+# Keep every byte of the edge-case parity world: CRLF, lone CR and BOM files must not be normalised.
+fixtures/parity/worlds/edge-cases/** -text
