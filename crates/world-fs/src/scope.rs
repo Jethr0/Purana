@@ -16,6 +16,10 @@
 //!   so is `..`. Proven by the Task 6 probe: all seven checks passed on windows-latest, run
 //!   <https://github.com/Jethr0/Purana/actions/runs/49448415181>, runner image 20261207.335.1,
 //!   cap-std 4.0.3, cap-fs-ext 4.0.3. The contract suite on Windows (plan 3) runs later.
+//!
+//! Known gaps (later task): a refused folder given through a real UNC alias such as
+//! `\\localhost\C$\...` is not detected (it needs a file-id comparison), and a refused entry
+//! under a dangling symlink is not resolved through the link.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -420,8 +424,13 @@ mod tests {
         let world = dir(&b.join("world"));
         let scope = WorldScope::open(&world, Some(&home), std::slice::from_ref(&cfg)).unwrap();
         let (h, r) = scope.refusal_inputs();
-        assert_eq!(h, Some(fs::canonicalize(&home).unwrap().as_path()));
-        assert_eq!(r, [fs::canonicalize(&cfg).unwrap()]);
+        let want_home = canonical_dir(&home).unwrap();
+        let want_cfg = canonical_dir(&cfg).unwrap();
+        assert_eq!(h, Some(want_home.as_path()));
+        assert_eq!(r, std::slice::from_ref(&want_cfg));
+        assert!(!has_verbatim_prefix(&want_home));
+        assert!(!has_verbatim_prefix(h.unwrap()));
+        assert!(!has_verbatim_prefix(&r[0]));
     }
 
     #[test]
