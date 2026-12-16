@@ -9,7 +9,7 @@
     "label": "change-bom-crlf",
     "op": "write",
     "path": "People/Bom Crlf.md",
-    "content": "﻿---\r\nid: 01JD0E000000000000000000P1\r\ntemplate: npc\r\ntemplate_version: 1\r\nvisibility: everyone\r\nstatus: dead\r\nscore: 0.1\r\nratio: 1e21\r\n---\r\n\r\nChanged, still CRLF.\r\n"
+    "content": "\ufeff---\r\nid: 01JD0E000000000000000000P1\r\ntemplate: npc\r\ntemplate_version: 1\r\nvisibility: everyone\r\nstatus: dead\r\nscore: 0.1\r\nratio: 1e21\r\n---\r\n\r\nChanged, still CRLF.\r\n"
   },
   {
     "label": "rename-case-only",
@@ -18,7 +18,7 @@
     "to": "Notes/added.md"
   },
   {
-    "label": "rename-gives-id-file-a-folder",
+    "label": "rename-into-new-folder",
     "op": "rename",
     "path": "Notes/No Id.md",
     "to": "Loose/No Id.md"
@@ -39,6 +39,11 @@
     "label": "remove-conflict-copy",
     "op": "remove",
     "path": "Notes/Dup One (conflicted copy 2026-01-01).md"
+  },
+  {
+    "label": "remove-canonical-twin",
+    "op": "remove",
+    "path": "Notes/Twin A.md"
   },
   {
     "label": "remove-twin",

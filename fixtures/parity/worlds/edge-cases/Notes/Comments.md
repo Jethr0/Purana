@@ -7,8 +7,11 @@ Visible %% inline comment [[Hidden Link]] #hiddentag %% text.
 
 %%
 A block comment
-%% purana:visible ana %%
-with a marker inside
+with no marker inside
 %%
+
+%% purana:visible ana %%
+Closed pair right after a comment.
+%% /purana:visible %%
 
 End.
