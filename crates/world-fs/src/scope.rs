@@ -17,9 +17,14 @@
 //!   <https://github.com/Jethr0/Purana/actions/runs/49448415181>, runner image 20261207.335.1,
 //!   cap-std 4.0.3, cap-fs-ext 4.0.3. The contract suite on Windows (plan 3) runs later.
 //!
-//! Known gaps (later task): a refused folder given through a real UNC alias such as
-//! `\\localhost\C$\...` is not detected (it needs a file-id comparison), and a refused entry
-//! under a dangling symlink is not resolved through the link.
+//! Aliases: on Unix the home and refused rules also compare file identities (device and inode)
+//! after canonicalising, so a macOS firmlink form (`/System/Volumes/Data/Users/...`) or a Linux
+//! bind mount of the same folder is refused too.
+//!
+//! Known gaps (later task): on Windows there is no file-identity comparison yet, so a refused
+//! folder given through a real UNC alias such as `\\localhost\C$\...` is not detected (the same
+//! comparison, using the volume serial and file index, will close it), and a refused entry under
+//! a dangling symlink is not resolved through the link.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -48,26 +53,38 @@ fn io_err(e: &std::io::Error) -> FsError {
     }
 }
 
-/// Removes the Windows verbatim prefix (`\\?\C:\x` becomes `C:\x`, `\\?\UNC\h\s` becomes
-/// `\\h\s`) so that every path is compared in the same form. Works on the wide units, so a
-/// name that is not valid Unicode is handled too. No-op elsewhere. Prefix kinds it does not
-/// strip (`\\?\GLOBALROOT`, `\\?\Volume{...}`) stay verbatim, and `has_verbatim_prefix` is the
-/// fail-closed backstop that refuses them.
+/// Removes the Windows verbatim prefix only for the disk and UNC kinds (`\\?\C:\x` becomes
+/// `C:\x`, `\\?\UNC\h\s` becomes `\\h\s`) so that every path is compared in the same form.
+/// Works on the wide units, so a name that is not valid Unicode is handled too. No-op elsewhere.
+/// Every other verbatim kind (`\\?\GLOBALROOT`, `\\?\Volume{...}`) is left untouched, and
+/// `has_verbatim_prefix` is the fail-closed backstop that refuses it.
 fn normalise(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         use std::ffi::OsString;
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::path::{Component, Prefix};
+        let kind = match p.components().next() {
+            Some(Component::Prefix(pc)) => pc.kind(),
+            _ => return p,
+        };
         let w: Vec<u16> = p.as_os_str().encode_wide().collect();
-        let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
-        let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
-        if let Some(rest) = w.strip_prefix(unc.as_slice()) {
-            let mut out = vec![u16::from(b'\\'); 2];
-            out.extend_from_slice(rest);
-            return PathBuf::from(OsString::from_wide(&out));
-        }
-        if let Some(rest) = w.strip_prefix(verbatim.as_slice()) {
-            return PathBuf::from(OsString::from_wide(rest));
+        match kind {
+            Prefix::VerbatimUNC(..) => {
+                let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+                if let Some(rest) = w.strip_prefix(unc.as_slice()) {
+                    let mut out = vec![u16::from(b'\\'); 2];
+                    out.extend_from_slice(rest);
+                    return PathBuf::from(OsString::from_wide(&out));
+                }
+            }
+            Prefix::VerbatimDisk(_) => {
+                let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+                if let Some(rest) = w.strip_prefix(verbatim.as_slice()) {
+                    return PathBuf::from(OsString::from_wide(rest));
+                }
+            }
+            _ => {}
         }
     }
     p
@@ -130,8 +147,9 @@ pub fn open_ambient_dir(path: &Path) -> Result<Dir, FsError> {
 }
 
 /// Canonicalises a path that may not exist yet: the longest existing ancestor is resolved and
-/// the missing tail is appended. A missing tail containing `..` or `.` cannot be resolved
-/// lexically with certainty, so it is refused.
+/// the missing tail is appended. A missing tail containing `..` cannot be resolved lexically
+/// with certainty, so it is refused. A `.` is dropped by `Path::components` and so resolves
+/// lexically (correctly).
 fn canonical_lenient(path: &Path) -> Result<PathBuf, FsError> {
     let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
     let mut cur = path;
@@ -149,11 +167,49 @@ fn canonical_lenient(path: &Path) -> Result<PathBuf, FsError> {
                     cur = parent;
                 }
                 (Some(_), None) => return Err(refuse()),
-                _ => return Err(FsError::NotFound(String::new())),
+                // No existing ancestor (for example a drive or mount that does not exist).
+                _ => return Err(refuse()),
             },
             Err(e) => return Err(e),
         }
     }
+}
+
+/// The (device, inode) of an existing directory, read through a `cap_std` handle. `None` when
+/// the path does not exist or is not a directory, and always `None` off Unix (see the known
+/// gaps in the module comment).
+fn file_id(p: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        let m = open_ambient_dir(p).ok()?.dir_metadata().ok()?;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        None
+    }
+}
+
+/// The identities of a path and of each of its existing ancestors.
+fn id_chain(p: &Path) -> Vec<(u64, u64)> {
+    p.ancestors().filter_map(file_id).collect()
+}
+
+/// True when file identities show that the root is the home folder, or is inside or contains a
+/// refused folder, though the canonical paths differ (firmlink or bind-mount alias).
+fn aliases_refusal(root: &Path, home: Option<&Path>, refused: &[PathBuf]) -> bool {
+    let Some(root_id) = file_id(root) else {
+        return false;
+    };
+    if home.and_then(file_id) == Some(root_id) {
+        return true;
+    }
+    let root_chain = id_chain(root);
+    refused.iter().any(|r| {
+        file_id(r).is_some_and(|rid| root_chain.contains(&rid) || id_chain(r).contains(&root_id))
+    })
 }
 
 fn refuse() -> FsError {
@@ -169,8 +225,14 @@ impl WorldScope {
         home: Option<&Path>,
         refused: &[PathBuf],
     ) -> Result<WorldScope, FsError> {
-        // A relative root is resolved against the working directory by `canonical_dir`.
-        if home.is_some_and(|h| !h.is_absolute()) || refused.iter().any(|r| !r.is_absolute()) {
+        // Every path must be absolute. A relative root would be resolved against the process
+        // working directory, which nothing here may read; the root comes from a native dialog,
+        // so it is always absolute. (An earlier version resolved a relative root; it is refused
+        // now to match home and the refused entries.)
+        if !root.is_absolute()
+            || home.is_some_and(|h| !h.is_absolute())
+            || refused.iter().any(|r| !r.is_absolute())
+        {
             return Err(refuse());
         }
         let root_path = canonical_dir(root)?;
@@ -196,6 +258,10 @@ impl WorldScope {
             if root_path.starts_with(r) || r.starts_with(&root_path) {
                 return Err(refuse());
             }
+        }
+
+        if aliases_refusal(&root_path, home.as_deref(), &refused) {
+            return Err(refuse());
         }
 
         // Known window: a component could be swapped for a symlink between the checks above and
@@ -363,11 +429,72 @@ mod tests {
     }
 
     #[test]
-    fn open_canonicalises_a_relative_root() {
+    fn open_refuses_a_relative_root() {
         // `src` exists under cargo's test working directory (the crate folder).
-        let scope = WorldScope::open(Path::new("src"), None, &[]).unwrap();
-        assert!(scope.root_path.is_absolute());
-        assert_eq!(scope.root_path, canonical_dir(Path::new("src")).unwrap());
+        let err = WorldScope::open(Path::new("src"), None, &[]).err().unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+    }
+
+    /// macOS firmlink: `/System/Volumes/Data/<p>` is the same directory as `<p>` but realpath
+    /// does not fold it. The refusal rules compare file identities as well.
+    #[cfg(target_os = "macos")]
+    fn data_alias(p: &Path) -> Option<PathBuf> {
+        let alias = PathBuf::from("/System/Volumes/Data").join(p.strip_prefix("/").unwrap());
+        alias.exists().then_some(alias)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_refuses_home_given_through_a_firmlink_alias() {
+        let (_t, b) = base();
+        let home = canonical_dir(&dir(&b.join("home"))).unwrap();
+        let Some(alias) = data_alias(&home) else {
+            return;
+        };
+        let err = WorldScope::open(&alias, Some(&home), &[]).err().unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+        // A real subfolder of home through the alias is still accepted.
+        let world = dir(&home.join("Worlds"));
+        let alias = data_alias(&world).unwrap();
+        assert!(WorldScope::open(&alias, Some(&home), &[]).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_refuses_a_root_in_a_refused_folder_given_through_a_firmlink_alias() {
+        let (_t, b) = base();
+        let cfg = canonical_dir(&dir(&b.join("config"))).unwrap();
+        let world = canonical_dir(&dir(&cfg.join("worlds").join("w"))).unwrap();
+        let Some(alias) = data_alias(&world) else {
+            return;
+        };
+        let err = WorldScope::open(&alias, None, std::slice::from_ref(&cfg))
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+        // And a root that contains the refused folder, given through the alias.
+        let parent = canonical_dir(&b).unwrap();
+        let alias = data_alias(&parent).unwrap();
+        let err = WorldScope::open(&alias, None, std::slice::from_ref(&cfg))
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "fs.outside_world");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalise_strips_only_disk_and_unc_verbatim_prefixes() {
+        assert!(has_verbatim_prefix(&normalise(PathBuf::from(
+            r"\\?\GLOBALROOT\Device\X"
+        ))));
+        assert!(has_verbatim_prefix(&normalise(PathBuf::from(
+            r"\\?\Volume{0}\x"
+        ))));
+        assert!(!has_verbatim_prefix(&normalise(PathBuf::from(r"\\?\C:\x"))));
+        assert_eq!(
+            normalise(PathBuf::from(r"\\?\UNC\h\s\x")),
+            PathBuf::from(r"\\h\s\x")
+        );
     }
 
     #[test]
@@ -428,6 +555,14 @@ mod tests {
         let want_cfg = canonical_dir(&cfg).unwrap();
         assert_eq!(h, Some(want_home.as_path()));
         assert_eq!(r, std::slice::from_ref(&want_cfg));
+        // Independent of `canonical_dir`: absolute, the right leaf, and no `.` or `..` parts.
+        let h_path = h.unwrap();
+        assert!(h_path.is_absolute() && h_path.ends_with("home"));
+        assert!(r[0].is_absolute() && r[0].ends_with("config"));
+        assert!(h_path.components().all(|c| !matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        )));
         assert!(!has_verbatim_prefix(&want_home));
         assert!(!has_verbatim_prefix(h.unwrap()));
         assert!(!has_verbatim_prefix(&r[0]));
