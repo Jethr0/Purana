@@ -3,7 +3,7 @@
 // Measures one shell: scenario run (SpikeResult), optional contract run (Tauri), then an idle run whose
 // whole process tree's memory is sampled (idleMemoryBytes: macOS phys_footprint, Windows private working set,
 // Linux PSS; idleRssBytes: resident set). The idle run is repeated 3 times; the median launch is reported. Every run uses a FRESH copy of the pristine world.
-// Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file>
+// Usage: node spikes/measure/measure.mjs --shell tauri --app <executable, or the .app bundle on macOS> --installer <file>
 //          --world <pristine dir> --out <file> --build release|debug [--contract] [--peak]
 //        node spikes/measure/measure.mjs --command <executable> --build release|debug [--out <file>] -- <args...>   (headless peak memory;
 //          the child's stdout goes to stderr so stdout carries only the JSON)
@@ -62,14 +62,40 @@ export function listProcesses() {
  * Source: `launchctl procinfo <pid>`, expected to print a "responsible pid = N" line. WebKit's WebContent,
  * Networking and GPU helpers are spawned by launchd, so their parent is launchd and only the responsible pid
  * ties them to the app that asked for them.
- * UNVERIFIED: `man launchctl` says `procinfo` requires root privileges and that its output should not be relied
- * on in production, so it fails for an unprivileged run (withResponsible then throws). The exact output line has
- * NOT yet been observed on a live WebContent process: run `sudo launchctl procinfo <WebContent pid>` on macOS,
- * paste the real line here and into the PR, and fix this pattern if it differs, before trusting a B4 number.
+ * Verified by hand on 2026-12-16 (macOS, a Tauri 2 app, `sudo launchctl procinfo <pid>`):
+ *  - The output has a line `responsible pid = N` (also `responsible unique pid = N` and `responsible path = ...`).
+ *  - `launchctl procinfo` needs root: unprivileged it prints "This subcommand requires root privileges: procinfo".
+ *  - Run 1, the app executable spawned directly from a terminal: the app and its WebKit GPU, Networking and WebContent
+ *    helpers all reported the terminal host process as responsible pid. Helpers are then attributed to the terminal, and
+ *    this harness would never count them. So on macOS the app must not be spawned directly.
+ *  - Run 2, the same binary wrapped in an app bundle and started with `open -n --env K=V <bundle>` (LaunchServices): the
+ *    app reported itself as responsible pid and all three helpers reported the app's pid. The harness therefore
+ *    launches a bundle this way and finds the app pid itself (see appPidFrom).
  */
 export function parseResponsiblePid(text) {
   const m = /responsible pid\s*=\s*(\d+)/i.exec(text);
   return m ? Number(m[1]) : undefined;
+}
+
+/** The executable inside a macOS app bundle, given its CFBundleExecutable. */
+export function bundleExecutablePath(bundle, executable) {
+  return join(bundle.replace(/\/+$/, ''), 'Contents', 'MacOS', executable);
+}
+
+/** Arguments for `open`: a new instance, wait for it to quit, and the environment passed explicitly (`open` does not inherit it). */
+export function openArgs(bundle, env) {
+  return ['-n', '-W', ...Object.entries(env).flatMap(([k, v]) => ['--env', `${k}=${v}`]), bundle];
+}
+
+/**
+ * The app's pid among a process table: the newest process whose executable path is `exePath` and that started at or after
+ * the launch. `ps` start times have one-second resolution, so the launch time is rounded down to the second.
+ */
+export function appPidFrom(procs, exePath, launchedAtMs) {
+  const since = Math.floor(launchedAtMs / 1000) * 1000;
+  const found = procs.filter((p) => p.name === exePath && p.start >= since);
+  found.sort((a, b) => b.start - a.start || b.pid - a.pid);
+  return found[0]?.pid;
 }
 
 const isWebKitHelper = (p) => /com\.apple\.WebKit\./.test(p.name);
@@ -181,7 +207,7 @@ function checkBuildAgainstPath(exe, mode) {
 }
 
 /** @returns {{mode:'app'|'command', [k:string]:any}} Throws the usage text on bad input. */
-export function parseCli(argv) {
+export function parseCli(argv, platform = process.platform) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -203,6 +229,9 @@ export function parseCli(argv) {
     return { mode: 'command', command: v.command, args: parsed.positionals, out: v.out, buildMode: v.build };
   }
   if (v.shell !== 'tauri' || !v.app || !v.installer || !v.world || !v.out || parsed.positionals.length > 0) throw new Error(USAGE);
+  if (platform === 'darwin' && !/\.app\/?$/.test(v.app)) {
+    throw new Error(`--app must be a .app bundle on macOS: the app has to be started through LaunchServices (open), because an executable spawned directly makes its WebKit helpers report the spawning terminal as their responsible pid, and they would not be counted\n${USAGE}`);
+  }
   checkBuildAgainstPath(v.app, v.build);
   return { mode: 'app', shell: v.shell, app: v.app, installer: v.installer, world: v.world, out: v.out, contract: v.contract, peak: v.peak, buildMode: v.build };
 }
@@ -248,7 +277,8 @@ export function privateMemory(pids) {
   return out;
 }
 
-function killTree(child, pids) {
+function killTree(child, pids, appPid) {
+  if (appPid !== undefined) { try { process.kill(appPid, 'SIGKILL'); } catch { /* already gone */ } }
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F']);
     return;
@@ -259,28 +289,55 @@ function killTree(child, pids) {
 
 // ---------- running the app ----------
 
-/** Copies the pristine world into a fresh `.../Spike Worlds/Côte Brisée` folder. */
+/** Copies the pristine world into a fresh `Spike Worlds` folder with an accented world name. */
 function freshWorld(pristine) {
   const root = mkdtempSync(join(tmpdir(), 'purana-spike-'));
-  const dir = join(root, 'Spike Worlds', 'Côte Brisée');
+  const dir = join(root, 'Spike Worlds', 'C\u00f4te Bris\u00e9e');
   mkdirSync(dirname(dir), { recursive: true });
   cpSync(pristine, dir, { recursive: true });
   return { root, dir };
 }
 
-function launch(app, mode, world, outFile, extraEnv = {}) {
-  const child = spawn(app, [], {
-    env: { ...process.env, PURANA_SPIKE_MODE: mode, PURANA_SPIKE_WORLD: world, PURANA_SPIKE_OUT: outFile, ...extraEnv },
-    stdio: ['ignore', 'ignore', 'pipe'],
-    detached: process.platform !== 'win32',
-  });
+/**
+ * Starts the app. On macOS `app` is a .app bundle started with `open -n -W` so LaunchServices makes the app its own
+ * responsible process; `child` is then the `open` process (it exits when the app quits, with no exit code of the app) and
+ * `rootPid` is the app's pid, found by its executable path. Elsewhere `child` is the app and `rootPid` its pid.
+ */
+async function launch(app, mode, world, outFile, extraEnv = {}) {
+  const env = { PURANA_SPIKE_MODE: mode, PURANA_SPIKE_WORLD: world, PURANA_SPIKE_OUT: outFile, ...extraEnv };
+  const mac = process.platform === 'darwin';
+  const launchedAt = Date.now();
+  const child = mac
+    ? spawn('open', openArgs(app, env), { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+    : spawn(app, [], { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
   const exited = new Promise((res) => {
     child.once('exit', (code) => res(code));
     child.once('error', (e) => { stderr += `spawn failed: ${e.message}`; res(-1); });
   });
-  return { child, exited, launchMs: Date.now(), stderrTail: () => stderr };
+  const run = { child, exited, launchMs: launchedAt, rootPid: child.pid, appPid: undefined, stderrTail: () => stderr };
+  if (mac) {
+    const plist = spawnSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Contents', 'Info.plist')], { encoding: 'utf8' });
+    const executable = (plist.stdout ?? '').trim();
+    if (plist.status !== 0 || !executable) {
+      killTree(child, []);
+      throw new Error(`could not read CFBundleExecutable from ${app}/Contents/Info.plist: ${plist.stderr ?? ''}`.trim());
+    }
+    const exePath = bundleExecutablePath(app, executable);
+    const deadline = Date.now() + 30_000;
+    while (run.appPid === undefined) {
+      run.appPid = appPidFrom(listProcesses(), exePath, launchedAt);
+      if (run.appPid !== undefined) break;
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() > deadline) {
+        killTree(child, []);
+        throw new Error(`the app process ${exePath} did not appear after open: ${stderr}`.trim());
+      }
+      await sleep(100);
+    }
+    run.rootPid = run.appPid;
+  }
+  return run;
 }
 
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
@@ -289,14 +346,14 @@ const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 async function runToExit(app, shell, mode, pristine, label) {
   const w = freshWorld(pristine);
   const outFile = join(w.root, `${mode}.json`);
-  const run = launch(app, mode, w.dir, outFile);
+  const run = await launch(app, mode, w.dir, outFile);
   run.shell = shell;
   try {
     const code = await Promise.race([run.exited, sleep(RUN_TIMEOUT_MS).then(() => 'timeout')]);
     if (code === 'timeout') {
       let pids = [];
-      try { pids = snapshotTree(run.child.pid, run.shell, false).map((p) => p.pid); } catch { /* the process group kill below still runs */ }
-      killTree(run.child, pids);
+      try { pids = snapshotTree(run.rootPid, run.shell, false).map((p) => p.pid); } catch { /* the process group kill below still runs */ }
+      killTree(run.child, pids, run.appPid);
       throw new Error(`${label}: timed out`); }
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (code === 2 || (report && report.error)) throw new Error(`${label}: app reported error: ${report?.error ?? run.stderrTail()}`);
@@ -310,9 +367,10 @@ async function runToExit(app, shell, mode, pristine, label) {
 async function sampleIdle(app, shell, pristine) {
   const w = freshWorld(pristine);
   const outFile = join(w.root, 'idle.json');
-  const run = launch(app, 'idle', w.dir, outFile);
+  let run;
   let pids = [];
   try {
+    run = await launch(app, 'idle', w.dir, outFile);
     const deadline = Date.now() + RUN_TIMEOUT_MS;
     while (!existsSync(outFile)) {
       if (Date.now() > deadline) throw new Error('idle: result file never appeared');
@@ -323,7 +381,7 @@ async function sampleIdle(app, shell, pristine) {
     const samples = [];
     for (let i = 0; i < 3; i++) {
       if (i > 0) await sleep(2000);
-      const tree = snapshotTree(run.child.pid, shell);
+      const tree = snapshotTree(run.rootPid, shell);
       pids = tree.map((p) => p.pid);
       const priv = privateMemory(pids);
       const procs = tree.map((p) => ({ pid: p.pid, name: p.name, memoryBytes: priv.get(p.pid) ?? 0, rssBytes: p.bytes }));
@@ -340,8 +398,7 @@ async function sampleIdle(app, shell, pristine) {
       samples: samples.map((s) => s.total),
     };
   } finally {
-    killTree(run.child, pids);
-    await Promise.race([run.exited, sleep(5000)]);
+    if (run) { killTree(run.child, pids, run.appPid); await Promise.race([run.exited, sleep(5000)]); }
     rmSync(w.root, { recursive: true, force: true });
   }
 }
@@ -382,13 +439,14 @@ async function samplePeak(app, shell, pristine) {
   const outFile = join(w.root, 'scenario.json');
   const markers = join(w.root, 'markers');
   mkdirSync(markers);
-  const run = launch(app, 'scenario', w.dir, outFile, { PURANA_SPIKE_MARKER_DIR: markers });
+  let run;
   let pids = [];
   try {
+    run = await launch(app, 'scenario', w.dir, outFile, { PURANA_SPIKE_MARKER_DIR: markers });
     const deadline = Date.now() + RUN_TIMEOUT_MS;
     const ended = () => existsSync(join(markers, 'rebuild-end'));
     const started = () => existsSync(join(markers, 'rebuild-start'));
-    const r = await sampleSeries(run.child.pid, shell, async () => {
+    const r = await sampleSeries(run.rootPid, shell, async () => {
       if (Date.now() > deadline) throw new Error('peak: rebuild-end marker never appeared');
       if ((run.child.exitCode !== null || run.child.signalCode !== null) && !ended()) throw new Error(`peak: app exited before rebuild-end (${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
       return ended();
@@ -402,8 +460,7 @@ async function samplePeak(app, shell, pristine) {
     if (!report || report.error) throw new Error(`peak: scenario reported ${report ? `error: ${report.error}` : 'no result'}`);
     return { ...peakOf(r.series), meanIntervalMs: r.meanIntervalMs };
   } finally {
-    killTree(run.child, pids);
-    await Promise.race([run.exited, sleep(5000)]);
+    if (run) { killTree(run.child, pids, run.appPid); await Promise.race([run.exited, sleep(5000)]); }
     rmSync(w.root, { recursive: true, force: true });
   }
 }

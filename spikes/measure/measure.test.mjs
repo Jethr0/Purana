@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { assertHelperAttributed, collectTree, isComparable, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, snapshotFrom, withResponsible } from './measure.mjs';
+import { appPidFrom, assertHelperAttributed, bundleExecutablePath, collectTree, isComparable, openArgs, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, snapshotFrom, withResponsible } from './measure.mjs';
 
 describe('memory parsers', () => {
   it('parses phys_footprint from footprint output', () => {
@@ -139,21 +139,21 @@ describe('parseCli', () => {
   });
   it('parses the app modes', () => {
     const base = ['--shell', 'tauri', '--app', 'a', '--installer', 'i', '--world', 'w', '--out', 'o'];
-    expect(parseCli([...base, '--build', 'release']).mode).toBe('app');
-    expect(parseCli([...base, '--build', 'release', '--peak']).peak).toBe(true);
-    expect(parseCli([...base, '--build', 'debug']).buildMode).toBe('debug');
+    expect(parseCli([...base, '--build', 'release'], 'linux').mode).toBe('app');
+    expect(parseCli([...base, '--build', 'release', '--peak'], 'linux').peak).toBe(true);
+    expect(parseCli([...base, '--build', 'debug'], 'linux').buildMode).toBe('debug');
   });
   it('requires --build in both modes', () => {
     const base = ['--shell', 'tauri', '--app', 'a', '--installer', 'i', '--world', 'w', '--out', 'o'];
-    expect(() => parseCli(base)).toThrow(/Usage/);
+    expect(() => parseCli(base, 'linux')).toThrow(/Usage/);
     expect(() => parseCli(['--command', '/bin/purana', '--', 'x'])).toThrow(/Usage/);
   });
   it('refuses a build mode that contradicts the binary path', () => {
     const mk = (app, build) => ['--shell', 'tauri', '--app', app, '--installer', 'i', '--world', 'w', '--out', 'o', '--build', build];
-    expect(() => parseCli(mk('target/debug/purana', 'release'))).toThrow(/debug/);
-    expect(() => parseCli(mk('target\\release\\purana.exe', 'debug'))).toThrow(/release/);
+    expect(() => parseCli(mk('target/debug/purana', 'release'), 'linux')).toThrow(/debug/);
+    expect(() => parseCli(mk('target\\release\\purana.exe', 'debug'), 'win32')).toThrow(/release/);
     expect(() => parseCli(['--command', 'target/debug/purana', '--build', 'release', '--', 'x'])).toThrow(/debug/);
-    expect(parseCli(mk('target/debug/purana', 'debug')).buildMode).toBe('debug');
+    expect(parseCli(mk('target/debug/purana', 'debug'), 'linux').buildMode).toBe('debug');
   });
   it('checks the profile of triple and universal bundle paths', () => {
     expect(() => parseCli(['--command', 'target/aarch64-apple-darwin/release/purana', '--build', 'debug', '--', 'x'])).toThrow(/release/);
@@ -166,12 +166,46 @@ describe('parseCli', () => {
   });
   it('rejects stray positionals and options of the other mode', () => {
     const base = ['--shell', 'tauri', '--app', 'a', '--installer', 'i', '--world', 'w', '--out', 'o', '--build', 'release'];
-    expect(() => parseCli([...base, 'stray'])).toThrow(/Usage/);
+    expect(() => parseCli([...base, 'stray'], 'linux')).toThrow(/Usage/);
     expect(() => parseCli(['--command', '/bin/p', '--build', 'release', '--app', 'a', '--', 'x'])).toThrow(/Usage/);
     expect(() => parseCli(['--command', '/bin/p', '--build', 'release', '--peak', '--', 'x'])).toThrow(/Usage/);
   });
   it('rejects a missing option and a bad build mode', () => {
     expect(() => parseCli(['--shell', 'tauri'])).toThrow(/Usage/);
     expect(() => parseCli(['--shell', 'tauri', '--app', 'a', '--installer', 'i', '--world', 'w', '--out', 'o', '--build', 'fast'])).toThrow(/Usage/);
+  });
+  it('refuses a bare executable on macOS and says why', () => {
+    const mk = (app) => ['--shell', 'tauri', '--app', app, '--installer', 'i', '--world', 'w', '--out', 'o', '--build', 'release'];
+    expect(() => parseCli(mk('target/release/tauri-shell'), 'darwin')).toThrow(/\.app bundle.*responsible/s);
+    expect(parseCli(mk('target/release/bundle/macos/Spike.app'), 'darwin').app).toBe('target/release/bundle/macos/Spike.app');
+    expect(parseCli(mk('target/release/bundle/macos/Spike.app/'), 'darwin').mode).toBe('app');
+    expect(parseCli(mk('target/release/tauri-shell'), 'linux').mode).toBe('app');
+  });
+});
+
+describe('macOS bundle launch', () => {
+  it('maps a bundle and its CFBundleExecutable to the executable path', () => {
+    expect(bundleExecutablePath('/x/Spike World.app', 'tauri-shell')).toBe('/x/Spike World.app/Contents/MacOS/tauri-shell');
+    expect(bundleExecutablePath('/x/Spike.app/', 'tauri-shell')).toBe('/x/Spike.app/Contents/MacOS/tauri-shell');
+  });
+  it('builds open arguments that pass the environment explicitly', () => {
+    expect(openArgs('/x/Spike.app', { A: '1', B: 'two words' })).toEqual(['-n', '-W', '--env', 'A=1', '--env', 'B=two words', '/x/Spike.app']);
+  });
+  it('chooses the app pid: the executable path, started after the launch', () => {
+    const exe = '/x/Spike.app/Contents/MacOS/tauri-shell';
+    const procs = [
+      proc(100, 1, exe, { start: 1000 }), // an older instance, before the launch
+      proc(200, 1, exe, { start: 5000 }), // ours
+      proc(300, 1, '/other/Spike.app/Contents/MacOS/tauri-shell', { start: 5000 }),
+      proc(400, 200, WK, { start: 5100 }),
+    ];
+    expect(appPidFrom(procs, exe, 4000)).toBe(200);
+    expect(appPidFrom(procs, exe, 6000)).toBeUndefined();
+    expect(appPidFrom([], exe, 0)).toBeUndefined();
+  });
+  it('takes the newest start when several match, and tolerates ps second resolution', () => {
+    const exe = '/x/Spike.app/Contents/MacOS/tauri-shell';
+    expect(appPidFrom([proc(1, 1, exe, { start: 5000 }), proc(2, 1, exe, { start: 7000 })], exe, 4000)).toBe(2);
+    expect(appPidFrom([proc(3, 1, exe, { start: 4000 })], exe, 4900)).toBe(3);
   });
 });
