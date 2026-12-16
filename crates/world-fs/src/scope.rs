@@ -366,7 +366,6 @@ impl WorldScope {
     }
 
     /// The open root directory handle.
-    #[allow(dead_code, reason = "used by Tasks 9 to 14")]
     pub(crate) fn root_dir(&self) -> &Dir {
         &self.root
     }

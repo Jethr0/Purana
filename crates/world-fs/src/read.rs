@@ -1,3 +1,546 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #![allow(clippy::disallowed_methods)]
-// Placeholder: reads of the world happens only in this module.
+//! Confined read and stat (plan 1 Task 9). Every call resolves through the open root `Dir`, fails
+//! closed, and refuses the index files by name and by file identity.
+//!
+//! Step 1 (identity API): `cap_fs_ext::MetadataExt` gives `dev` and `ino` on Unix and the volume
+//! serial and file index on Windows through a safe API, so no extra dependency is needed. On
+//! Windows it needs metadata read from an open file handle (it panics otherwise), so every
+//! identity here comes from `File::metadata`, never from `Dir::metadata`.
+//!
+//! Step 1c (`stat` mapping, macOS, `cap-std` 4.0.3): `link/x` where `link` is a symlink to a
+//! regular file outside the world is reported as `PermissionDenied` (the escape check), not as
+//! `NotADirectory`, so it maps to `fs.outside_world` and only a real regular-file ancestor gives
+//! `None`. Test `stat_through_a_symlink_to_an_outside_file_reads_nothing` pins this. Windows
+//! expectations for a file used as a directory are decided by the Windows job.
+
+use std::io::{ErrorKind, Read};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use cap_fs_ext::{DirExt, MetadataExt};
+use cap_std::fs::{Dir, File};
+
+use crate::{FsError, WorldScope, is_reserved_index_path, validate_rel};
+
+/// Raw read cap (D-8 item 3, Q-2): a file larger than this fails with `FsError::Io`.
+pub const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A file's world-relative path, size and modification time in whole milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub path: String,
+    pub size: u64,
+    /// Nanoseconds divided by 1 000 000, truncating toward zero, in integer arithmetic. This is
+    /// `fs.statSync(p, { bigint: true }).mtimeNs / 1000000n`; core compares it with strict equality.
+    pub mtime_ms: i64,
+}
+
+const INDEX_NAMES: [&str; 4] = [
+    "index.sqlite",
+    "index.sqlite-wal",
+    "index.sqlite-shm",
+    "index.sqlite-journal",
+];
+
+fn mtime_ms(t: SystemTime) -> i64 {
+    let ms = |d: std::time::Duration| i64::try_from(d.as_nanos() / 1_000_000).unwrap_or(i64::MAX);
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => ms(d),
+        Err(e) => -ms(e.duration()),
+    }
+}
+
+fn map_err(e: &std::io::Error, rel: &str) -> FsError {
+    match e.kind() {
+        ErrorKind::NotFound => FsError::NotFound(rel.to_string()),
+        _ => FsError::OutsideWorld(rel.to_string()),
+    }
+}
+
+/// The identities (device and inode, or volume serial and file index) of the index files that
+/// exist right now. Read on every call: `-wal` and `-shm` appear later and `reset_index` makes a
+/// new file, so identities recorded when the scope opened would go stale.
+fn reserved_ids(scope: &WorldScope) -> Result<Vec<(u64, u64)>, FsError> {
+    let outside = || FsError::OutsideWorld(String::new());
+    let purana = match scope.root_dir().open_dir_nofollow(".purana") {
+        Ok(d) => d,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Vec::new());
+        }
+        Err(_) => return Err(outside()),
+    };
+    let mut ids = Vec::new();
+    for name in INDEX_NAMES {
+        match purana.open(name) {
+            Ok(f) => {
+                let m = f.metadata().map_err(|_| outside())?;
+                ids.push((m.dev(), m.ino()));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(outside()),
+        }
+    }
+    Ok(ids)
+}
+
+/// The directory holding the last segment, reached by opening each ancestor through the root.
+fn parent_of(scope: &WorldScope, segs: &[&str]) -> Result<Dir, std::io::Error> {
+    let mut cur = scope.root_dir().try_clone()?;
+    for seg in &segs[..segs.len() - 1] {
+        cur = cur.open_dir(seg)?;
+    }
+    Ok(cur)
+}
+
+/// True when the last segment is an actual directory entry, byte for byte (the file systems of
+/// macOS and Windows would otherwise resolve a differently cased or normalised name).
+fn exact_name(parent: &Dir, name: &str) -> Result<bool, std::io::Error> {
+    for entry in parent.entries()? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+enum Target {
+    Missing,
+    NotAFile,
+    File(File),
+}
+
+/// Resolves `rel` to an open regular file, or says why not. The reserved checks come first
+/// (name), then the open, then the identity of the opened file.
+fn resolve(scope: &WorldScope, rel: &str, stat: bool) -> Result<Target, FsError> {
+    let segs = validate_rel(rel)?;
+    if is_reserved_index_path(rel) {
+        return Err(FsError::ReservedPath(rel.to_string()));
+    }
+    let parent = match parent_of(scope, &segs) {
+        Ok(p) => p,
+        Err(e) if stat && matches!(e.kind(), ErrorKind::NotADirectory | ErrorKind::NotFound) => {
+            return Ok(Target::Missing);
+        }
+        Err(e) => return Err(map_err(&e, rel)),
+    };
+    let name = segs[segs.len() - 1];
+    let meta = match parent.metadata(name) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Target::Missing),
+        Err(e) => return Err(map_err(&e, rel)),
+    };
+    if !meta.is_file() {
+        return Ok(Target::NotAFile);
+    }
+    let file = parent.open(name).map_err(|e| map_err(&e, rel))?;
+    match exact_name(&parent, name) {
+        Ok(true) => {}
+        Ok(false) => return Ok(Target::Missing),
+        Err(e) => return Err(map_err(&e, rel)),
+    }
+    let m = file.metadata().map_err(|e| map_err(&e, rel))?;
+    if reserved_ids(scope)?.contains(&(m.dev(), m.ino())) {
+        return Err(FsError::ReservedPath(rel.to_string()));
+    }
+    Ok(Target::File(file))
+}
+
+fn read_capped(scope: &WorldScope, rel: &str, cap: u64) -> Result<Vec<u8>, FsError> {
+    match resolve(scope, rel, false)? {
+        Target::Missing => Err(FsError::NotFound(rel.to_string())),
+        Target::NotAFile => Err(FsError::Io(ErrorKind::IsADirectory)),
+        Target::File(file) => {
+            let mut buf = Vec::new();
+            let mut limited = file.take(cap.saturating_add(1));
+            limited
+                .read_to_end(&mut buf)
+                .map_err(|e| map_err(&e, rel))?;
+            if buf.len() as u64 > cap {
+                return Err(FsError::Io(ErrorKind::FileTooLarge));
+            }
+            Ok(buf)
+        }
+    }
+}
+
+/// Reads a whole file. Case-exact; a missing file is `fs.not_found`; anything that leaves the
+/// world, an unreadable or non-directory ancestor included, is `fs.outside_world`.
+pub fn read(scope: &WorldScope, rel: &str) -> Result<Vec<u8>, FsError> {
+    read_capped(scope, rel, MAX_READ_BYTES)
+}
+
+/// Size and modification time of a regular file. `None` for a missing path, a directory, a
+/// differently cased name, or a path through a regular file used as a folder (as `adapter-node`
+/// does); every other failure is an error.
+pub fn stat(scope: &WorldScope, rel: &str) -> Result<Option<FileInfo>, FsError> {
+    match resolve(scope, rel, true)? {
+        Target::Missing | Target::NotAFile => Ok(None),
+        Target::File(file) => {
+            let m = file.metadata().map_err(|e| map_err(&e, rel))?;
+            let t = m.modified().map_err(|e| map_err(&e, rel))?.into_std();
+            Ok(Some(FileInfo {
+                path: rel.to_string(),
+                size: m.len(),
+                mtime_ms: mtime_ms(t),
+            }))
+        }
+    }
+}
+
+/// The number of hard links to a file (core's `file.hard-linked` warning).
+pub fn link_count(scope: &WorldScope, rel: &str) -> Result<u64, FsError> {
+    match resolve(scope, rel, false)? {
+        Target::Missing => Err(FsError::NotFound(rel.to_string())),
+        Target::NotAFile => Err(FsError::Io(ErrorKind::IsADirectory)),
+        Target::File(file) => {
+            let m = file.metadata().map_err(|e| map_err(&e, rel))?;
+            Ok(m.nlink())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::print_stderr)]
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    struct World {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        scope: WorldScope,
+    }
+
+    fn world() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::canonical_dir(tmp.path())
+            .unwrap()
+            .join("The Shattered Coast");
+        std::fs::create_dir(&root).unwrap();
+        let scope = WorldScope::open(&root, None, &[]).unwrap();
+        World {
+            _tmp: tmp,
+            root,
+            scope,
+        }
+    }
+
+    fn put(w: &World, rel: &str, bytes: &[u8]) {
+        let p = w.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn code<T: std::fmt::Debug>(r: Result<T, FsError>) -> &'static str {
+        r.unwrap_err().code()
+    }
+
+    fn with_index(w: &World) {
+        put(w, ".purana/index.sqlite", b"idx");
+    }
+
+    #[test]
+    fn read_round_trips_bytes() {
+        let w = world();
+        put(&w, "People/Maren Vos.md", b"# Maren\n\xff\x00");
+        assert_eq!(
+            read(&w.scope, "People/Maren Vos.md").unwrap(),
+            b"# Maren\n\xff\x00"
+        );
+    }
+
+    #[test]
+    fn read_is_case_exact() {
+        let w = world();
+        put(&w, "People/Maren Vos.md", b"x");
+        assert_eq!(code(read(&w.scope, "people/maren vos.md")), "fs.not_found");
+        assert_eq!(code(read(&w.scope, "People/maren vos.md")), "fs.not_found");
+    }
+
+    #[test]
+    fn stat_is_case_exact() {
+        let w = world();
+        put(&w, "People/Maren Vos.md", b"x");
+        assert_eq!(stat(&w.scope, "People/maren vos.md").unwrap(), None);
+        assert!(stat(&w.scope, "People/Maren Vos.md").unwrap().is_some());
+    }
+
+    #[test]
+    fn read_missing_is_not_found() {
+        let w = world();
+        assert_eq!(
+            read(&w.scope, "People/none.md").unwrap_err(),
+            FsError::NotFound("People/none.md".to_string())
+        );
+        assert_eq!(code(read(&w.scope, "Nowhere/none.md")), "fs.not_found");
+    }
+
+    #[test]
+    fn stat_missing_is_none() {
+        let w = world();
+        assert_eq!(stat(&w.scope, "People/none.md").unwrap(), None);
+        assert_eq!(stat(&w.scope, "Nowhere/none.md").unwrap(), None);
+    }
+
+    #[test]
+    fn stat_reports_size_and_a_directory_is_none() {
+        let w = world();
+        put(&w, "a/b.md", b"12345");
+        let info = stat(&w.scope, "a/b.md").unwrap().unwrap();
+        assert_eq!((info.path.as_str(), info.size), ("a/b.md", 5));
+        assert_eq!(stat(&w.scope, "a").unwrap(), None);
+    }
+
+    #[test]
+    fn mtime_ms_is_integer_ms_truncated() {
+        // (mtime_ns, expected_ms) read back from Node: `fs.statSync(p, { bigint: true }).mtimeNs`
+        // and `mtimeNs / 1000000n`, after setting the time (2026-12-16, macOS APFS).
+        let pairs: [(i128, i64); 24] = [
+            (0, 0),
+            (1, 0),
+            (999999, 0),
+            (1000000, 1),
+            (1499999, 1),
+            (1500000, 1),
+            (1234567891, 1234),
+            (1700000000123456789, 1700000000123),
+            (1700000000999999999, 1700000000999),
+            (1609459200000000000, 1609459200000),
+            (2147483647000000000, 2147483647000),
+            (4102444800123456789, 4102444800123),
+            (-1, 0),
+            (-999999, 0),
+            (-1000000, -1),
+            (-1000001, -1),
+            (-1500000, -1),
+            (-1500001, -1),
+            (-86400000000000, -86400000),
+            (-123456789012345678, -123456789012),
+            (-2208988800123456789, -2208988800123),
+            (-1999999999, -1999),
+            (1700000000000001007, 1700000000000),
+            (-1700000000123456789, -1700000000123),
+        ];
+        for (ns, want) in pairs {
+            let d = Duration::from_nanos(u64::try_from(ns.unsigned_abs()).unwrap());
+            let t = if ns >= 0 {
+                UNIX_EPOCH + d
+            } else {
+                UNIX_EPOCH - d
+            };
+            assert_eq!(mtime_ms(t), want, "ns {ns}");
+        }
+    }
+
+    #[test]
+    fn ancestor_not_a_directory_fails_closed() {
+        let w = world();
+        put(&w, "People", b"a file");
+        // On Windows the OS may report not found for a file used as a directory; the Windows job
+        // decides that expectation.
+        assert_eq!(code(read(&w.scope, "People/x.md")), "fs.outside_world");
+    }
+
+    #[test]
+    fn stat_through_a_non_directory_ancestor_is_none() {
+        let w = world();
+        put(&w, "People", b"a file");
+        assert_eq!(stat(&w.scope, "People/x.md").unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stat_through_a_symlink_to_an_outside_file_reads_nothing() {
+        let w = world();
+        let outside = w.root.parent().unwrap().join("outside.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, w.root.join("link")).unwrap();
+        let r = stat(&w.scope, "link/x");
+        assert_eq!(r.unwrap_err().code(), "fs.outside_world");
+        assert_eq!(code(read(&w.scope, "link/x")), "fs.outside_world");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"secret");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_ancestor_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        put(&w, "Locked/x.md", b"x");
+        let dir = w.root.join("Locked");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = read(&w.scope, "Locked/x.md");
+        let s = stat(&w.scope, "Locked/x.md");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if std::fs::read_dir(&dir).is_ok() && r.is_ok() {
+            eprintln!("skipped: running with privileges that ignore directory modes");
+            return;
+        }
+        assert_eq!(r.unwrap_err().code(), "fs.outside_world");
+        assert_eq!(s.unwrap_err().code(), "fs.outside_world");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_leaving_world_is_refused_for_read_and_stat() {
+        let w = world();
+        let outside = w.root.parent().unwrap().join("Outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("o.md"), b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, w.root.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.join("o.md"), w.root.join("file-link")).unwrap();
+        for rel in ["link/o.md", "file-link"] {
+            assert_eq!(code(read(&w.scope, rel)), "fs.outside_world", "{rel}");
+            assert_eq!(
+                stat(&w.scope, rel).unwrap_err().code(),
+                "fs.outside_world",
+                "{rel}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_staying_inside_is_allowed() {
+        let w = world();
+        put(&w, "Real/a.md", b"inside");
+        std::os::unix::fs::symlink("Real", w.root.join("Alias")).unwrap();
+        assert_eq!(read(&w.scope, "Alias/a.md").unwrap(), b"inside");
+        assert!(stat(&w.scope, "Alias/a.md").unwrap().is_some());
+    }
+
+    #[test]
+    fn reserved_paths_are_refused() {
+        let w = world();
+        with_index(&w);
+        let names = [
+            ".purana/index.sqlite",
+            ".purana/index.sqlite-wal",
+            ".purana/index.sqlite-shm",
+            ".purana/index.sqlite-journal",
+            ".PURANA/INDEX.SQLITE",
+            ".purana/index.sqlite::$DATA",
+        ];
+        for rel in names {
+            assert_eq!(code(read(&w.scope, rel)), "fs.reserved_path", "{rel}");
+            assert_eq!(
+                stat(&w.scope, rel).unwrap_err().code(),
+                "fs.reserved_path",
+                "{rel}"
+            );
+        }
+        if cfg!(windows) {
+            // 8.3 short names are checked only where `fsutil 8dot3name query` shows them enabled;
+            // the Windows job reports the skip as a gap when they are not.
+            eprintln!("skipped: 8.3 names are not exercised here");
+        }
+        // A case-folding file system (APFS) opens the long-s form as the index itself.
+        let long_s = Path::new(&w.root)
+            .join(".purana")
+            .join("index.\u{17f}qlite");
+        if std::fs::metadata(&long_s).is_ok() {
+            assert_eq!(
+                code(read(&w.scope, ".purana/index.\u{17f}qlite")),
+                "fs.reserved_path"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_alias_to_the_index_is_refused() {
+        let w = world();
+        with_index(&w);
+        std::os::unix::fs::symlink(".purana/index.sqlite", w.root.join("idx")).unwrap();
+        assert_eq!(code(read(&w.scope, "idx")), "fs.reserved_path");
+        assert_eq!(
+            stat(&w.scope, "idx").unwrap_err().code(),
+            "fs.reserved_path"
+        );
+    }
+
+    #[test]
+    fn hard_link_alias_to_the_index_is_refused() {
+        let w = world();
+        with_index(&w);
+        if std::fs::hard_link(w.root.join(".purana/index.sqlite"), w.root.join("alias")).is_err() {
+            eprintln!("skipped: hard links are not available");
+            return;
+        }
+        assert_eq!(code(read(&w.scope, "alias")), "fs.reserved_path");
+        assert_eq!(
+            stat(&w.scope, "alias").unwrap_err().code(),
+            "fs.reserved_path"
+        );
+        assert_eq!(code(link_count(&w.scope, "alias")), "fs.reserved_path");
+    }
+
+    #[test]
+    fn index_created_after_the_scope_opens_is_still_protected() {
+        let w = world();
+        assert_eq!(
+            read(&w.scope, "plain.md").unwrap_err().code(),
+            "fs.not_found"
+        );
+        for name in ["index.sqlite", "index.sqlite-wal"] {
+            put(&w, &format!(".purana/{name}"), b"x");
+            let alias = format!("alias-{name}");
+            if std::fs::hard_link(w.root.join(".purana").join(name), w.root.join(&alias)).is_err() {
+                eprintln!("skipped: hard links are not available");
+                return;
+            }
+            assert_eq!(code(read(&w.scope, &alias)), "fs.reserved_path", "{name}");
+        }
+    }
+
+    #[test]
+    fn reset_then_alias_is_refused() {
+        let w = world();
+        with_index(&w);
+        let index = w.root.join(".purana/index.sqlite");
+        if std::fs::hard_link(&index, w.root.join("one")).is_err() {
+            eprintln!("skipped: hard links are not available");
+            return;
+        }
+        assert_eq!(code(read(&w.scope, "one")), "fs.reserved_path");
+        std::fs::remove_file(&index).unwrap();
+        std::fs::write(&index, b"new").unwrap();
+        std::fs::hard_link(&index, w.root.join("two")).unwrap();
+        assert_eq!(code(read(&w.scope, "two")), "fs.reserved_path");
+        // The old alias now points at an ordinary file again.
+        assert_eq!(read(&w.scope, "one").unwrap(), b"idx");
+    }
+
+    #[test]
+    fn link_count_reports_two_for_a_hard_link() {
+        let w = world();
+        put(&w, "a.md", b"x");
+        assert_eq!(link_count(&w.scope, "a.md").unwrap(), 1);
+        if std::fs::hard_link(w.root.join("a.md"), w.root.join("b.md")).is_err() {
+            eprintln!("skipped: hard links are not available");
+            return;
+        }
+        assert_eq!(link_count(&w.scope, "a.md").unwrap(), 2);
+        assert_eq!(code(link_count(&w.scope, "gone.md")), "fs.not_found");
+    }
+
+    #[test]
+    fn read_over_cap_fails() {
+        let w = world();
+        put(&w, "big.md", &[7u8; 10]);
+        assert_eq!(read_capped(&w.scope, "big.md", 10).unwrap().len(), 10);
+        assert_eq!(
+            read_capped(&w.scope, "big.md", 9).unwrap_err(),
+            FsError::Io(ErrorKind::FileTooLarge)
+        );
+    }
+
+    #[test]
+    fn bad_paths_are_outside_the_world() {
+        let w = world();
+        for rel in ["", "/abs", "../x", "a//b", "a/../b"] {
+            assert_eq!(code(read(&w.scope, rel)), "fs.outside_world", "{rel:?}");
+        }
+    }
+}
