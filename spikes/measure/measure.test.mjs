@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { appPidFrom, assertHelperAttributed, bundleExecutablePath, collectTree, isComparable, openArgs, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, snapshotFrom, withResponsible } from './measure.mjs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { appPidFrom, assertHelperAttributed, bundleExecutablePath, collectTree, isComparable, openArgs, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, resolveBundle, snapshotFrom, withResponsible } from './measure.mjs';
 
 describe('memory parsers', () => {
   it('parses phys_footprint from footprint output', () => {
@@ -190,6 +193,7 @@ describe('macOS bundle launch', () => {
   });
   it('builds open arguments that pass the environment explicitly', () => {
     expect(openArgs('/x/Spike.app', { A: '1', B: 'two words' })).toEqual(['-n', '-W', '--env', 'A=1', '--env', 'B=two words', '/x/Spike.app']);
+    expect(openArgs('/x/Spike.app', { A: '1' }, '/t/app.stderr')).toEqual(['-n', '-W', '--stderr', '/t/app.stderr', '--env', 'A=1', '/x/Spike.app']);
   });
   it('chooses the app pid: the executable path, started after the launch', () => {
     const exe = '/x/Spike.app/Contents/MacOS/tauri-shell';
@@ -207,5 +211,24 @@ describe('macOS bundle launch', () => {
     const exe = '/x/Spike.app/Contents/MacOS/tauri-shell';
     expect(appPidFrom([proc(1, 1, exe, { start: 5000 }), proc(2, 1, exe, { start: 7000 })], exe, 4000)).toBe(2);
     expect(appPidFrom([proc(3, 1, exe, { start: 4000 })], exe, 4900)).toBe(3);
+  });
+  it('excludes pids that were already running before the launch', () => {
+    const exe = '/x/Spike.app/Contents/MacOS/tauri-shell';
+    const procs = [proc(1, 1, exe, { start: 5000 }), proc(2, 1, exe, { start: 5000 })];
+    expect(appPidFrom(procs, exe, 4000, new Set([2]))).toBe(1);
+    expect(appPidFrom(procs, exe, 4000, new Set([1, 2]))).toBeUndefined();
+  });
+  it('resolves a relative bundle path to the absolute real path that ps reports', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'measure-test-')));
+    const bundle = join(dir, 'Spike.app');
+    mkdirSync(bundle);
+    const rel = relative(process.cwd(), bundle);
+    expect(resolveBundle(rel)).toBe(bundle);
+    expect(resolveBundle(`${bundle}/`)).toBe(bundle);
+  });
+  it('refuses a bundle path with non-ASCII characters (ps escapes them)', () => {
+    const mk = (app) => ['--shell', 'tauri', '--app', app, '--installer', 'i', '--world', 'w', '--out', 'o', '--build', 'release'];
+    expect(() => parseCli(mk('/x/C\u00f4te/Spike.app'), 'darwin')).toThrow(/ASCII/);
+    expect(() => resolveBundle('/x/C\u00f4te/Spike.app')).toThrow(/ASCII/);
   });
 });

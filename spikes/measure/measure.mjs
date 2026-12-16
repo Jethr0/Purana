@@ -13,7 +13,7 @@
 // normal user and prime sudo first (`sudo -v`): only `sudo -n launchctl procinfo` runs as root, so the app under test,
 // its WebKit helpers, tmpdir and HOME are not root's. Running the whole script under sudo also works but measures a root app.
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -82,18 +82,32 @@ export function bundleExecutablePath(bundle, executable) {
   return join(bundle.replace(/\/+$/, ''), 'Contents', 'MacOS', executable);
 }
 
-/** Arguments for `open`: a new instance, wait for it to quit, and the environment passed explicitly (`open` does not inherit it). */
-export function openArgs(bundle, env) {
-  return ['-n', '-W', ...Object.entries(env).flatMap(([k, v]) => ['--env', `${k}=${v}`]), bundle];
+const NON_ASCII = /[\u0080-\uffff]/;
+const nonAsciiMessage = (p) => `the bundle path ${p} has non-ASCII characters: ps escapes them, so the app process could not be found. Move the bundle to an ASCII-only path`;
+
+/** The absolute real path of a bundle: `ps` reports resolved paths (/tmp is /private/tmp), so a relative or symlinked one never matches. */
+export function resolveBundle(app) {
+  if (NON_ASCII.test(app)) throw new Error(nonAsciiMessage(app));
+  const real = realpathSync(app);
+  if (NON_ASCII.test(real)) throw new Error(nonAsciiMessage(real));
+  return real;
+}
+
+/**
+ * Arguments for `open`: a new instance, wait for it to quit, the app's stderr to a file, and the environment passed
+ * explicitly (`open` does not inherit it; `--env` needs macOS 13 or later).
+ */
+export function openArgs(bundle, env, stderrFile) {
+  return ['-n', '-W', ...(stderrFile ? ['--stderr', stderrFile] : []), ...Object.entries(env).flatMap(([k, v]) => ['--env', `${k}=${v}`]), bundle];
 }
 
 /**
  * The app's pid among a process table: the newest process whose executable path is `exePath` and that started at or after
- * the launch. `ps` start times have one-second resolution, so the launch time is rounded down to the second.
+ * the launch and is not in `exclude` (pids already running before it). `ps` start times have one-second resolution, so the launch time is rounded down to the second.
  */
-export function appPidFrom(procs, exePath, launchedAtMs) {
+export function appPidFrom(procs, exePath, launchedAtMs, exclude = new Set()) {
   const since = Math.floor(launchedAtMs / 1000) * 1000;
-  const found = procs.filter((p) => p.name === exePath && p.start >= since);
+  const found = procs.filter((p) => p.name === exePath && p.start >= since && !exclude.has(p.pid));
   found.sort((a, b) => b.start - a.start || b.pid - a.pid);
   return found[0]?.pid;
 }
@@ -194,7 +208,7 @@ export function peakOf(series) {
   return { peak: series.length ? Math.max(...series) : 0, count: series.length };
 }
 
-const USAGE = 'Usage: node spikes/measure/measure.mjs --shell tauri --app <executable> --installer <file> --world <dir> --out <file> --build release|debug [--contract] [--peak]\n'
+const USAGE = 'Usage: node spikes/measure/measure.mjs --shell tauri --app <executable, or the .app bundle on macOS> --installer <file> --world <dir> --out <file> --build release|debug [--contract] [--peak]\n'
   + '       node spikes/measure/measure.mjs --command <executable> --build release|debug [--out <file>] -- <args...>';
 
 /** Refuses a build mode that contradicts the binary's path (a cargo target folder names its profile). */
@@ -229,6 +243,7 @@ export function parseCli(argv, platform = process.platform) {
     return { mode: 'command', command: v.command, args: parsed.positionals, out: v.out, buildMode: v.build };
   }
   if (v.shell !== 'tauri' || !v.app || !v.installer || !v.world || !v.out || parsed.positionals.length > 0) throw new Error(USAGE);
+  if (platform === 'darwin' && NON_ASCII.test(v.app)) throw new Error(nonAsciiMessage(v.app));
   if (platform === 'darwin' && !/\.app\/?$/.test(v.app)) {
     throw new Error(`--app must be a .app bundle on macOS: the app has to be started through LaunchServices (open), because an executable spawned directly makes its WebKit helpers report the spawning terminal as their responsible pid, and they would not be counted\n${USAGE}`);
   }
@@ -300,38 +315,52 @@ function freshWorld(pristine) {
 
 /**
  * Starts the app. On macOS `app` is a .app bundle started with `open -n -W` so LaunchServices makes the app its own
- * responsible process; `child` is then the `open` process (it exits when the app quits, with no exit code of the app) and
- * `rootPid` is the app's pid, found by its executable path. Elsewhere `child` is the app and `rootPid` its pid.
+ * responsible process; `child` is then the `open` process (it exits when the app quits) and `rootPid` is the app's pid,
+ * found by its executable path. Elsewhere `child` is the app and `rootPid` its pid.
+ * On macOS the app's exit code is unknown: `exited` resolves to null when `open` exits 0, and success rests on the
+ * report file alone. The app's stderr goes to `app.stderr` next to the output file.
  */
-async function launch(app, mode, world, outFile, extraEnv = {}) {
+export async function launch(app, mode, world, outFile, extraEnv = {}) {
   const env = { PURANA_SPIKE_MODE: mode, PURANA_SPIKE_WORLD: world, PURANA_SPIKE_OUT: outFile, ...extraEnv };
   const mac = process.platform === 'darwin';
+  const stderrFile = join(dirname(outFile), 'app.stderr');
+  let bundle;
+  let exePath;
+  let before = new Set();
+  if (mac) {
+    bundle = resolveBundle(app);
+    const plist = spawnSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', join(bundle, 'Contents', 'Info.plist')], { encoding: 'utf8' });
+    const executable = (plist.stdout ?? '').trim();
+    if (plist.status !== 0 || !executable) throw new Error(`could not read CFBundleExecutable from ${bundle}/Contents/Info.plist: ${plist.stderr ?? ''}`.trim());
+    exePath = bundleExecutablePath(bundle, executable);
+    before = new Set(listProcesses().filter((p) => p.name === exePath).map((p) => p.pid));
+  }
   const launchedAt = Date.now();
   const child = mac
-    ? spawn('open', openArgs(app, env), { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+    ? spawn('open', openArgs(bundle, env, stderrFile), { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
     : spawn(app, [], { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-  const exited = new Promise((res) => {
-    child.once('exit', (code) => res(code));
-    child.once('error', (e) => { stderr += `spawn failed: ${e.message}`; res(-1); });
+  const run = { child, exited: undefined, hasExited: false, launchMs: launchedAt, rootPid: child.pid, appPid: undefined };
+  run.exited = new Promise((res) => {
+    child.once('exit', (code) => { run.hasExited = true; res(mac && code === 0 ? null : code); });
+    child.once('error', (e) => { run.hasExited = true; stderr += `spawn failed: ${e.message}`; res(-1); });
   });
-  const run = { child, exited, launchMs: launchedAt, rootPid: child.pid, appPid: undefined, stderrTail: () => stderr };
+  run.stderrTail = () => {
+    let appErr = '';
+    if (mac) { try { appErr = readFileSync(stderrFile, 'utf8').slice(-2000); } catch { /* no file yet */ } }
+    return `${appErr}${stderr}`.slice(-2000);
+  };
   if (mac) {
-    const plist = spawnSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Contents', 'Info.plist')], { encoding: 'utf8' });
-    const executable = (plist.stdout ?? '').trim();
-    if (plist.status !== 0 || !executable) {
-      killTree(child, []);
-      throw new Error(`could not read CFBundleExecutable from ${app}/Contents/Info.plist: ${plist.stderr ?? ''}`.trim());
-    }
-    const exePath = bundleExecutablePath(app, executable);
     const deadline = Date.now() + 30_000;
     while (run.appPid === undefined) {
-      run.appPid = appPidFrom(listProcesses(), exePath, launchedAt);
+      run.appPid = appPidFrom(listProcesses(), exePath, launchedAt, before);
       if (run.appPid !== undefined) break;
       if (child.exitCode !== null || child.signalCode !== null || Date.now() > deadline) {
+        // Never leave an app behind: stop every process running the executable that was not there before the launch.
+        for (const p of listProcesses()) if (p.name === exePath && !before.has(p.pid)) { try { process.kill(p.pid, 'SIGKILL'); } catch { /* already gone */ } }
         killTree(child, []);
-        throw new Error(`the app process ${exePath} did not appear after open: ${stderr}`.trim());
+        throw new Error(`the app process ${exePath} did not appear after open (open --env needs macOS 13 or later): ${run.stderrTail()}`.trim());
       }
       await sleep(100);
     }
@@ -340,24 +369,30 @@ async function launch(app, mode, world, outFile, extraEnv = {}) {
   return run;
 }
 
+/** Stops a run; the app pid is skipped once `open`/the app has exited, because the pid may have been reused. */
+export function stopRun(run, pids) {
+  killTree(run.child, pids, run.hasExited ? undefined : run.appPid);
+}
+
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 
 /** Runs a mode that exits by itself; returns { code, report }. */
 async function runToExit(app, shell, mode, pristine, label) {
   const w = freshWorld(pristine);
   const outFile = join(w.root, `${mode}.json`);
-  const run = await launch(app, mode, w.dir, outFile);
-  run.shell = shell;
   try {
+    const run = await launch(app, mode, w.dir, outFile);
+    run.shell = shell;
     const code = await Promise.race([run.exited, sleep(RUN_TIMEOUT_MS).then(() => 'timeout')]);
     if (code === 'timeout') {
       let pids = [];
       try { pids = snapshotTree(run.rootPid, run.shell, false).map((p) => p.pid); } catch { /* the process group kill below still runs */ }
-      killTree(run.child, pids, run.appPid);
+      stopRun(run, pids);
       throw new Error(`${label}: timed out`); }
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (code === 2 || (report && report.error)) throw new Error(`${label}: app reported error: ${report?.error ?? run.stderrTail()}`);
     if (code === 3) throw new Error(`${label}: app watchdog fired`);
+    if (code === -1) throw new Error(`${label}: could not start: ${run.stderrTail()}`);
     return { code, report };
   } finally {
     rmSync(w.root, { recursive: true, force: true });
@@ -374,7 +409,7 @@ async function sampleIdle(app, shell, pristine) {
     const deadline = Date.now() + RUN_TIMEOUT_MS;
     while (!existsSync(outFile)) {
       if (Date.now() > deadline) throw new Error('idle: result file never appeared');
-      if (run.child.exitCode !== null || run.child.signalCode !== null) throw new Error(`idle: app exited early (${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
+      if (run.child.exitCode !== null || run.child.signalCode !== null) throw new Error(`idle: app exited early (launcher status ${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
       await sleep(250);
     }
     await sleep(IDLE_SETTLE_MS);
@@ -398,7 +433,7 @@ async function sampleIdle(app, shell, pristine) {
       samples: samples.map((s) => s.total),
     };
   } finally {
-    if (run) { killTree(run.child, pids, run.appPid); await Promise.race([run.exited, sleep(5000)]); }
+    if (run) { stopRun(run, pids); await Promise.race([run.exited, sleep(5000)]); }
     rmSync(w.root, { recursive: true, force: true });
   }
 }
@@ -448,19 +483,19 @@ async function samplePeak(app, shell, pristine) {
     const started = () => existsSync(join(markers, 'rebuild-start'));
     const r = await sampleSeries(run.rootPid, shell, async () => {
       if (Date.now() > deadline) throw new Error('peak: rebuild-end marker never appeared');
-      if ((run.child.exitCode !== null || run.child.signalCode !== null) && !ended()) throw new Error(`peak: app exited before rebuild-end (${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
+      if ((run.child.exitCode !== null || run.child.signalCode !== null) && !ended()) throw new Error(`peak: app exited before rebuild-end (launcher status ${run.child.exitCode ?? run.child.signalCode}): ${run.stderrTail()}`);
       return ended();
     }, () => started() && !ended());
     pids = r.pids;
     if (r.series.length === 0) throw new Error('peak: no samples between the markers');
     if (r.incomplete > 0) throw new Error(`peak: ${r.incomplete} sample(s) could not read every process's memory, so the peak may be too low`);
     const code = await Promise.race([run.exited, sleep(60_000).then(() => 'timeout')]);
-    if (code !== 0) throw new Error(`peak: scenario run did not exit cleanly (${code}): ${run.stderrTail()}`);
+    if (code !== 0 && code !== null) throw new Error(`peak: scenario run did not exit cleanly (${code}): ${run.stderrTail()}`);
     const report = existsSync(outFile) ? readJson(outFile) : undefined;
     if (!report || report.error) throw new Error(`peak: scenario reported ${report ? `error: ${report.error}` : 'no result'}`);
     return { ...peakOf(r.series), meanIntervalMs: r.meanIntervalMs };
   } finally {
-    if (run) { killTree(run.child, pids, run.appPid); await Promise.race([run.exited, sleep(5000)]); }
+    if (run) { stopRun(run, pids); await Promise.race([run.exited, sleep(5000)]); }
     rmSync(w.root, { recursive: true, force: true });
   }
 }
@@ -509,7 +544,7 @@ async function main() {
 
   console.error(`[${shell}] scenario run`);
   const scenario = await runToExit(values.app, shell, 'scenario', pristine, 'scenario');
-  if (scenario.code !== 0 || !scenario.report) throw new Error(`scenario: exit code ${scenario.code}`);
+  if ((scenario.code !== null && scenario.code !== 0) || !scenario.report) throw new Error(`scenario: exit code ${scenario.code ?? 'unknown (macOS)'}, report ${scenario.report ? 'present' : 'missing'}`);
   const result = { ...scenario.report, shell, os: OS };
   result.coldRebuildMs = round1(result.coldRebuildMs);
   result.editMs = round1(result.editMs);
@@ -517,7 +552,7 @@ async function main() {
   if (values.contract) {
     console.error(`[${shell}] contract run`);
     const c = await runToExit(values.app, shell, 'contract', pristine, 'contract');
-    if (c.code !== 0 && c.code !== 1) throw new Error(`contract: exit code ${c.code}`);
+    if (c.code !== null && c.code !== 0 && c.code !== 1) throw new Error(`contract: exit code ${c.code}`);
     if (!c.report?.contract) throw new Error('contract: no report written');
     result.contract = c.report.contract;
   }
