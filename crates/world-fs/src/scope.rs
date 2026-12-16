@@ -342,7 +342,7 @@ impl WorldScope {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::disallowed_methods)]
+    #![allow(clippy::disallowed_methods, clippy::print_stderr)]
     use super::*;
     use std::fs;
 
