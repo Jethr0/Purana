@@ -38,7 +38,6 @@ describe('dump format', () => {
 
   it('is pure ASCII and leaves the listed columns out', () => {
     const text = encodeAll();
-    // eslint-disable-next-line no-control-regex
     expect(/^[\x20-\x7e\n]*$/.test(text)).toBe(true);
     expect(text).not.toContain('left out always');
     expect(text).not.toContain('{\\"line\\"');
