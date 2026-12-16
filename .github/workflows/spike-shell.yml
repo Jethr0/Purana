@@ -61,9 +61,10 @@ jobs:
           case "$RUNNER_OS" in
             macOS)
               # The harness launches the .app bundle through LaunchServices so WebKit helpers are attributed to it.
-              echo "TAURI_APP=$(ls -d "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/macos/*.app)" >> "$GITHUB_ENV"
-              echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/dmg/*.dmg)" >> "$GITHUB_ENV"
-              echo "RUN_PREFIX=" >> "$GITHUB_ENV" ;;
+              apps=("$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/macos/*.app)
+              if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then echo "expected exactly one .app bundle, found: ${apps[*]}"; exit 1; fi
+              echo "TAURI_APP=${apps[0]}" >> "$GITHUB_ENV"
+              echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/dmg/*.dmg)" >> "$GITHUB_ENV" ;;
             Linux)
               echo "TAURI_APP=$PWD/spikes/tauri-shell/src-tauri/target/release/tauri-shell" >> "$GITHUB_ENV"
               echo "TAURI_INSTALLER=$(ls "$PWD"/spikes/tauri-shell/src-tauri/target/release/bundle/appimage/*.AppImage)" >> "$GITHUB_ENV" ;;

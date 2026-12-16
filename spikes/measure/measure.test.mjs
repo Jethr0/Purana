@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { appPidFrom, assertHelperAttributed, bundleExecutablePath, collectTree, isComparable, openArgs, parseCli, parseFootprint, parseResponsiblePid, parseSmapsRollup, peakOf, resolveBundle, snapshotFrom, withResponsible } from './measure.mjs';
@@ -223,8 +223,12 @@ describe('macOS bundle launch', () => {
     const bundle = join(dir, 'Spike.app');
     mkdirSync(bundle);
     const rel = relative(process.cwd(), bundle);
-    expect(resolveBundle(rel)).toBe(bundle);
-    expect(resolveBundle(`${bundle}/`)).toBe(bundle);
+    try {
+      expect(resolveBundle(rel)).toBe(bundle);
+      expect(resolveBundle(`${bundle}/`)).toBe(bundle);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('refuses a bundle path with non-ASCII characters (ps escapes them)', () => {
     const mk = (app) => ['--shell', 'tauri', '--app', app, '--installer', 'i', '--world', 'w', '--out', 'o', '--build', 'release'];
