@@ -14,13 +14,14 @@
 //! `None`. Test `stat_through_a_symlink_to_an_outside_file_reads_nothing` pins this. Windows
 //! expectations for a file used as a directory are decided by the Windows job.
 
+use std::cmp::Ordering;
 use std::io::{ErrorKind, Read};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cap_fs_ext::{DirExt, MetadataExt};
 use cap_std::fs::{Dir, File, Metadata};
 
-use crate::{FsError, WorldScope, is_reserved_index_path, validate_rel};
+use crate::{FsError, WorldScope, is_reserved_index_path, validate_rel, validate_rel_allow_empty};
 
 /// Raw read cap (D-8 item 3, Q-2): a file larger than this fails with `FsError::Io`.
 pub const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
@@ -232,6 +233,77 @@ pub fn link_count(scope: &WorldScope, rel: &str) -> Result<u64, FsError> {
         Target::NotAFile => Err(FsError::Io(ErrorKind::InvalidInput)),
         Target::File(m, _) => Ok(m.nlink()),
     }
+}
+
+/// Compares two strings by their UTF-16 code units, as JavaScript's `<` does (D-8 item 5). This
+/// differs from `str::cmp` (UTF-8 byte order) for characters outside the Basic Multilingual Plane.
+pub fn utf16_cmp(a: &str, b: &str) -> Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// Lists the regular files under `dir` (`""` is the world root), recursively, as world-relative
+/// POSIX paths, like `adapter-node`'s `FileStore.list`. Dot entries are included. A symlink entry
+/// is never followed and never listed. A missing start folder lists nothing; any other failure
+/// reading a folder is `fs.outside_world` (fail closed). Order: depth first, the entries of each
+/// folder sorted by name in UTF-16 order, a folder descended into at its place in that order.
+/// Entry names that are not valid UTF-8 cannot be a `String` path and are skipped.
+pub fn list(scope: &WorldScope, dir: &str) -> Result<Vec<FileInfo>, FsError> {
+    let segs = validate_rel_allow_empty(dir)?;
+    let outside = || FsError::OutsideWorld(dir.to_string());
+    let mut cur = scope.root_dir().try_clone().map_err(|_| outside())?;
+    for seg in &segs {
+        cur = match cur.open_dir(seg) {
+            Ok(d) => d,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(outside()),
+        };
+    }
+    let mut out = Vec::new();
+    walk(&cur, &segs.join("/"), &mut out, &outside)?;
+    Ok(out)
+}
+
+fn walk(
+    dir: &Dir,
+    prefix: &str,
+    out: &mut Vec<FileInfo>,
+    outside: &dyn Fn() -> FsError,
+) -> Result<(), FsError> {
+    let mut names = Vec::new();
+    for entry in dir.entries().map_err(|_| outside())? {
+        let entry = entry.map_err(|_| outside())?;
+        if let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort_by(|a, b| utf16_cmp(a, b));
+    for name in names {
+        let meta = match dir.symlink_metadata(&name) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(outside()),
+        };
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if meta.is_dir() {
+            match dir.open_dir_nofollow(&name) {
+                Ok(child) => walk(&child, &rel, out, outside)?,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(_) => return Err(outside()),
+            }
+        } else if meta.is_file() {
+            let t = meta.modified().map_err(|_| outside())?.into_std();
+            out.push(FileInfo {
+                path: rel,
+                size: meta.len(),
+                mtime_ms: mtime_ms(t),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -762,5 +834,133 @@ mod tests {
         for rel in ["", "/abs", "../x", "a//b", "a/../b"] {
             assert_eq!(code(read(&w.scope, rel)), "fs.outside_world", "{rel:?}");
         }
+    }
+
+    fn paths(v: Vec<FileInfo>) -> Vec<String> {
+        v.into_iter().map(|f| f.path).collect()
+    }
+
+    #[test]
+    fn list_includes_dot_entries_and_temp_files() {
+        let w = world();
+        put(&w, ".purana/x", b"1");
+        put(&w, ".obsidian/y", b"2");
+        put(&w, "People/.hidden.md", b"3");
+        put(&w, ".a.md.purana-tmp-1", b"4");
+        assert_eq!(
+            paths(list(&w.scope, "").unwrap()),
+            [
+                ".a.md.purana-tmp-1",
+                ".obsidian/y",
+                ".purana/x",
+                "People/.hidden.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn list_order_is_per_directory_depth_first() {
+        let w = world();
+        put(&w, "a/b.md", b"1");
+        put(&w, "a.md", b"2");
+        assert_eq!(paths(list(&w.scope, "").unwrap()), ["a/b.md", "a.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_skips_all_symlinks() {
+        let w = world();
+        put(&w, "Real/r.md", b"1");
+        let outside = w._tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("o.md"), b"o").unwrap();
+        std::os::unix::fs::symlink(&outside, w.root.join("out-dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("o.md"), w.root.join("out-file")).unwrap();
+        std::os::unix::fs::symlink("Real", w.root.join("in-dir")).unwrap();
+        std::os::unix::fs::symlink("Real/r.md", w.root.join("in-file")).unwrap();
+        assert_eq!(paths(list(&w.scope, "").unwrap()), ["Real/r.md"]);
+    }
+
+    #[test]
+    fn list_is_recursive_posix_relative() {
+        let w = world();
+        put(&w, "A/B/c.md", b"123");
+        put(&w, "A/d.md", b"1");
+        let all = list(&w.scope, "").unwrap();
+        assert_eq!(paths(all.clone()), ["A/B/c.md", "A/d.md"]);
+        assert_eq!(all[0].size, 3);
+        assert_eq!(paths(list(&w.scope, "A").unwrap()), ["A/B/c.md", "A/d.md"]);
+        assert_eq!(paths(list(&w.scope, "A/B").unwrap()), ["A/B/c.md"]);
+    }
+
+    #[test]
+    fn list_order_is_utf16_not_utf8() {
+        let w = world();
+        let tilde = "\u{ff5e}.md";
+        let wave = "\u{1f30a}.md";
+        put(&w, tilde, b"1");
+        put(&w, wave, b"2");
+        assert_eq!(wave.encode_utf16().next(), Some(0xd83c));
+        assert_eq!(tilde.cmp(wave), Ordering::Less);
+        assert_eq!(utf16_cmp(tilde, wave), Ordering::Greater);
+        assert_eq!(paths(list(&w.scope, "").unwrap()), [wave, tilde]);
+    }
+
+    #[test]
+    fn list_works_under_unicode_and_space_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::canonical_dir(tmp.path())
+            .unwrap()
+            .join("Th\u{e9} Shattered Coast");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.md"), b"x").unwrap();
+        let scope = WorldScope::open(&root, None, &[]).unwrap();
+        assert_eq!(paths(list(&scope, "").unwrap()), ["a.md"]);
+    }
+
+    #[test]
+    fn list_of_missing_dir_is_empty() {
+        let w = world();
+        assert!(list(&w.scope, "Nowhere").unwrap().is_empty());
+        assert!(list(&w.scope, "Nowhere/Deeper").unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_of_a_file_or_escaping_path_fails_closed() {
+        let w = world();
+        put(&w, "a.md", b"x");
+        assert_eq!(code(list(&w.scope, "a.md")), "fs.outside_world");
+        assert_eq!(code(list(&w.scope, "../x")), "fs.outside_world");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_includes_files_with_unportable_existing_names() {
+        let w = world();
+        put(&w, "a:b.md", b"x");
+        assert_eq!(paths(list(&w.scope, "").unwrap()), ["a:b.md"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_points_are_skipped_by_list() {
+        let w = world();
+        put(&w, "Real/r.md", b"1");
+        let outside = w._tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("o.md"), b"o").unwrap();
+        if std::os::windows::fs::symlink_dir(&outside, w.root.join("link")).is_err() {
+            eprintln!("skipped (gap): directory symlinks need a privilege this runner lacks");
+        }
+        let junction = w.root.join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .output();
+        if !matches!(&made, Ok(o) if o.status.success()) {
+            eprintln!("skipped (gap): could not create a junction");
+        }
+        assert_eq!(paths(list(&w.scope, "").unwrap()), ["Real/r.md"]);
     }
 }
