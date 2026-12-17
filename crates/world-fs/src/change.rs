@@ -25,7 +25,8 @@ enum Step {
     FsyncDir,
 }
 
-/// Test seam. The default does nothing and takes random temp names.
+/// Test seam. The no-op default (`NoFaults`) is the production path: it injects nothing and
+/// takes random temp names.
 trait Faults {
     /// Called before each step; an error fails that step.
     fn at(&self, _step: Step) -> std::io::Result<()> {
@@ -33,7 +34,7 @@ trait Faults {
     }
     /// The random part of the temp file name.
     fn suffix(&self) -> std::io::Result<String> {
-        let mut b = [0u8; 8];
+        let mut b = [0u8; 6];
         getrandom::fill(&mut b).map_err(|_| std::io::Error::from(ErrorKind::Other))?;
         Ok(b.iter().map(|x| format!("{x:02x}")).collect())
     }
@@ -57,6 +58,23 @@ fn open_parent(scope: &WorldScope, segs: &[&str], rel: &str) -> Result<Dir, FsEr
         cur = cur.open_dir(seg).map_err(map)?;
     }
     Ok(cur)
+}
+
+/// True when `parent` is the `.purana` folder of the world, reached through any alias (a
+/// symlink inside the world). Compared by identity with `.purana` opened without following.
+fn parent_is_purana(scope: &WorldScope, parent: &Dir, rel: &str) -> Result<bool, FsError> {
+    use cap_fs_ext::{DirExt, MetadataExt};
+    let outside = || FsError::OutsideWorld(rel.to_string());
+    let purana = match scope.root_dir().open_dir_nofollow(".purana") {
+        Ok(d) => d,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(false);
+        }
+        Err(_) => return Err(outside()),
+    };
+    let a = purana.dir_metadata().map_err(|_| outside())?;
+    let b = parent.dir_metadata().map_err(|_| outside())?;
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 /// Writes `bytes` to `rel` atomically: temp file in the same folder, fsync, rename over the
@@ -87,17 +105,27 @@ fn write_atomic_with(
 
     // The target must not be an index file or an alias of one (hard link or symlink inside the
     // world). Identities are read on this call.
+    let outside = || FsError::OutsideWorld(rel.to_string());
     let ids = reserved_ids(scope, rel)?;
     if !ids.is_empty() {
         let id_of = |m: cap_std::fs::Metadata| {
             use cap_fs_ext::MetadataExt;
             m.is_file().then(|| (m.dev(), m.ino()))
         };
-        let followed = parent.metadata(name).ok().and_then(id_of);
-        let direct = parent.symlink_metadata(name).ok().and_then(id_of);
+        let stat = |r: std::io::Result<cap_std::fs::Metadata>| match r {
+            Ok(m) => Ok(id_of(m)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(outside()),
+        };
+        let followed = stat(parent.metadata(name))?;
+        let direct = stat(parent.symlink_metadata(name))?;
         if followed.is_some_and(|i| ids.contains(&i)) || direct.is_some_and(|i| ids.contains(&i)) {
             return Err(FsError::ReservedPath(rel.to_string()));
         }
+    }
+    if parent_is_purana(scope, &parent, rel)? && is_reserved_index_path(&format!(".purana/{name}"))
+    {
+        return Err(FsError::ReservedPath(rel.to_string()));
     }
 
     let tmp = format!(
@@ -137,6 +165,9 @@ fn write_atomic_with(
         return Err(io(&e));
     }
 
+    // A failed folder fsync is an error although the new bytes are in place; the TypeScript
+    // adapter swallows it. The change API (journal, undo) must treat io.other here as "written,
+    // durability unknown".
     if !cfg!(windows) {
         faults.at(Step::FsyncDir).map_err(|e| io(&e))?;
         let dir = parent.open(".").map_err(|e| io(&e))?;
@@ -265,6 +296,7 @@ mod tests {
             Step::Create,
             Step::Write,
             Step::FsyncFile,
+            Step::AfterParentResolved,
             Step::Rename,
             Step::FsyncDir,
         ] {
@@ -290,18 +322,15 @@ mod tests {
     fn write_refuses_reserved_and_unportable_names() {
         let w = world();
         put(&w, ".purana/index.sqlite", b"idx");
-        for rel in [
-            ".purana/index.sqlite",
-            ".PURANA/INDEX.SQLITE",
-            "Chapter 1.",
-            "NUL.md",
-            "a:b.md",
+        for (rel, want) in [
+            (".purana/index.sqlite", "fs.reserved_path"),
+            (".PURANA/INDEX.SQLITE", "fs.reserved_path"),
+            ("Chapter 1.", "fs.unportable_name"),
+            ("NUL.md", "fs.unportable_name"),
+            ("a:b.md", "fs.unportable_name"),
         ] {
             let c = code(write_atomic(&w.scope, rel, b"x"));
-            assert!(
-                c == "fs.reserved_path" || c == "fs.unportable_name",
-                "{rel}: {c}"
-            );
+            assert_eq!(c, want, "{rel}");
         }
         assert_eq!(
             std::fs::read(w.root.join(".purana/index.sqlite")).unwrap(),
@@ -366,6 +395,61 @@ mod tests {
             std::fs::read(w.root.join(".purana/index.sqlite")).unwrap(),
             b"idx"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_through_a_directory_alias_of_purana_is_refused() {
+        for with_index in [true, false] {
+            let w = world();
+            std::fs::create_dir(w.root.join(".purana")).unwrap();
+            if with_index {
+                put(&w, ".purana/index.sqlite", b"idx");
+            }
+            std::os::unix::fs::symlink(".purana", w.root.join("Link")).unwrap();
+            let before = names(&w.root.join(".purana"));
+            for name in [
+                "index.sqlite",
+                "index.sqlite-wal",
+                "index.sqlite-journal",
+                "INDEX.SQLITE-SHM",
+            ] {
+                let r = write_atomic(&w.scope, &format!("Link/{name}"), b"evil");
+                assert_eq!(code(r), "fs.reserved_path", "{name} {with_index}");
+            }
+            assert_eq!(names(&w.root.join(".purana")), before);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_through_directory_symlink_or_junction_leaving_world_is_refused() {
+        let w = world();
+        let outside = w._tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(w.root.join("link"))
+            .arg(&outside)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(made, "mklink /J must work without privileges");
+        assert_eq!(
+            code(write_atomic(&w.scope, "link/a.md", b"x")),
+            "fs.outside_world"
+        );
+        assert!(names(&outside).is_empty());
+
+        if std::os::windows::fs::symlink_dir(&outside, w.root.join("slink")).is_err() {
+            eprintln!("skipped (gap): directory symlinks need a privilege this runner lacks");
+            return;
+        }
+        assert_eq!(
+            code(write_atomic(&w.scope, "slink/a.md", b"x")),
+            "fs.outside_world"
+        );
+        assert!(names(&outside).is_empty());
     }
 
     #[test]
