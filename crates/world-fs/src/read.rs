@@ -18,7 +18,7 @@ use std::io::{ErrorKind, Read};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cap_fs_ext::{DirExt, MetadataExt};
-use cap_std::fs::{Dir, File};
+use cap_std::fs::{Dir, File, Metadata};
 
 use crate::{FsError, WorldScope, is_reserved_index_path, validate_rel};
 
@@ -64,7 +64,10 @@ fn map_err(e: &std::io::Error, rel: &str) -> FsError {
 /// semantics, so a directory or junction at the name is fine. `None` when the entry is missing or
 /// is not a regular file (such an entry can never be the index; index-db refuses links at these
 /// names, spec D-5 item 1).
-fn index_identity(purana: &Dir, name: &str) -> Result<Option<(u64, u64)>, std::io::Error> {
+pub(crate) fn index_identity(
+    purana: &Dir,
+    name: &str,
+) -> Result<Option<(u64, u64)>, std::io::Error> {
     match purana.symlink_metadata(name) {
         Ok(m) if m.is_file() => Ok(Some((m.dev(), m.ino()))),
         Ok(_) => Ok(None),
@@ -78,7 +81,7 @@ fn index_identity(purana: &Dir, name: &str) -> Result<Option<(u64, u64)>, std::i
 /// new file, so identities recorded when the scope opened would go stale. A symlinked `.purana`
 /// gives no identities; that is safe only because index-db refuses a link at `.purana` (spec D-5
 /// items 1 and 7).
-fn reserved_ids(scope: &WorldScope, rel: &str) -> Result<Vec<(u64, u64)>, FsError> {
+pub(crate) fn reserved_ids(scope: &WorldScope, rel: &str) -> Result<Vec<(u64, u64)>, FsError> {
     let outside = || FsError::OutsideWorld(rel.to_string());
     let purana = match scope.root_dir().open_dir_nofollow(".purana") {
         Ok(d) => d,
@@ -121,12 +124,13 @@ fn exact_name(parent: &Dir, name: &str) -> Result<bool, std::io::Error> {
 enum Target {
     Missing,
     NotAFile,
-    File(File),
+    /// The file's metadata, and the open handle when `resolve` was asked to open it.
+    File(Metadata, Option<File>),
 }
 
 /// Resolves `rel` to an open regular file, or says why not. The reserved checks come first
 /// (name), then the open, then the identity of the opened file.
-fn resolve(scope: &WorldScope, rel: &str, stat: bool) -> Result<Target, FsError> {
+fn resolve(scope: &WorldScope, rel: &str, stat: bool, open: bool) -> Result<Target, FsError> {
     let segs = validate_rel(rel)?;
     if is_reserved_index_path(rel) {
         return Err(FsError::ReservedPath(rel.to_string()));
@@ -147,28 +151,40 @@ fn resolve(scope: &WorldScope, rel: &str, stat: bool) -> Result<Target, FsError>
     if !meta.is_file() {
         return Ok(Target::NotAFile);
     }
-    let file = parent.open(name).map_err(|e| map_err(&e, rel))?;
+    let file = if open {
+        Some(parent.open(name).map_err(|e| map_err(&e, rel))?)
+    } else {
+        None
+    };
     match exact_name(&parent, name) {
         Ok(true) => {}
         Ok(false) => return Ok(Target::Missing),
         Err(e) => return Err(map_err(&e, rel)),
     }
-    let m = file.metadata().map_err(|e| map_err(&e, rel))?;
+    // With a handle, the identity comes from the opened file; without one (stat, link_count) it
+    // comes from the path metadata, which needs no read access to the file.
+    let m = match &file {
+        Some(f) => f.metadata().map_err(|e| map_err(&e, rel))?,
+        None => meta,
+    };
     if !m.is_file() {
         // Swapped for something else between the check and the open.
         return Ok(Target::NotAFile);
     }
+    // Windows identity is (volume serial, file index); ReFS file ids are 128-bit, so on ReFS the
+    // hard-link alias check could in theory miss or collide.
     if reserved_ids(scope, rel)?.contains(&(m.dev(), m.ino())) {
         return Err(FsError::ReservedPath(rel.to_string()));
     }
-    Ok(Target::File(file))
+    Ok(Target::File(m, file))
 }
 
 fn read_capped(scope: &WorldScope, rel: &str, cap: u64) -> Result<Vec<u8>, FsError> {
-    match resolve(scope, rel, false)? {
+    match resolve(scope, rel, false, true)? {
         Target::Missing => Err(FsError::NotFound(rel.to_string())),
         Target::NotAFile => Err(FsError::Io(ErrorKind::InvalidInput)),
-        Target::File(file) => {
+        Target::File(_, None) => Err(FsError::Io(ErrorKind::InvalidInput)),
+        Target::File(_, Some(file)) => {
             let mut buf = Vec::new();
             let mut limited = file.take(cap.saturating_add(1));
             limited
@@ -196,10 +212,9 @@ pub fn read(scope: &WorldScope, rel: &str) -> Result<Vec<u8>, FsError> {
 /// differently cased name, or a path through a regular file used as a folder (as `adapter-node`
 /// does); every other failure is an error.
 pub fn stat(scope: &WorldScope, rel: &str) -> Result<Option<FileInfo>, FsError> {
-    match resolve(scope, rel, true)? {
+    match resolve(scope, rel, true, false)? {
         Target::Missing | Target::NotAFile => Ok(None),
-        Target::File(file) => {
-            let m = file.metadata().map_err(|e| map_err(&e, rel))?;
+        Target::File(m, _) => {
             let t = m.modified().map_err(|e| map_err(&e, rel))?.into_std();
             Ok(Some(FileInfo {
                 path: rel.to_string(),
@@ -212,13 +227,10 @@ pub fn stat(scope: &WorldScope, rel: &str) -> Result<Option<FileInfo>, FsError> 
 
 /// The number of hard links to a file (core's `file.hard-linked` warning).
 pub fn link_count(scope: &WorldScope, rel: &str) -> Result<u64, FsError> {
-    match resolve(scope, rel, false)? {
+    match resolve(scope, rel, false, false)? {
         Target::Missing => Err(FsError::NotFound(rel.to_string())),
         Target::NotAFile => Err(FsError::Io(ErrorKind::InvalidInput)),
-        Target::File(file) => {
-            let m = file.metadata().map_err(|e| map_err(&e, rel))?;
-            Ok(m.nlink())
-        }
+        Target::File(m, _) => Ok(m.nlink()),
     }
 }
 
@@ -389,12 +401,35 @@ mod tests {
         let purana = w.root.join(".purana");
         std::fs::create_dir_all(&purana).unwrap();
         std::fs::set_permissions(&purana, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let privileged = std::fs::read_dir(&purana).is_ok();
         let r = read(&w.scope, "a.md");
+        let s = stat(&w.scope, "a.md");
         std::fs::set_permissions(&purana, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Running as root can still read it; otherwise it fails closed.
-        if let Err(e) = r {
-            assert_eq!(e.code(), "fs.outside_world");
+        if privileged {
+            eprintln!("skipped: running with privileges that ignore directory modes");
+            return;
         }
+        assert_eq!(r.unwrap_err().code(), "fs.outside_world");
+        assert_eq!(s.unwrap_err().code(), "fs.outside_world");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stat_of_an_unreadable_file_returns_info() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        put(&w, "locked.md", b"hello");
+        let f = w.root.join("locked.md");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let privileged = std::fs::File::open(&f).is_ok();
+        let s = stat(&w.scope, "locked.md");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if privileged {
+            eprintln!("skipped: running with privileges that ignore file modes");
+            return;
+        }
+        let info = s.unwrap().unwrap();
+        assert_eq!(info.size, 5);
     }
 
     #[test]
