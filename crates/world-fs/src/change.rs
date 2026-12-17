@@ -12,7 +12,10 @@ use std::io::{ErrorKind, Write};
 use cap_std::fs::{Dir, OpenOptions};
 
 use crate::read::reserved_ids;
-use crate::{FsError, WorldScope, check_portable_name, is_reserved_index_path, validate_rel};
+use crate::{
+    FsError, WorldScope, check_portable_name, is_reserved_index_path, is_reserved_or_prefix,
+    validate_rel,
+};
 
 /// The steps of an atomic write at which a test can inject a failure or run a callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +101,7 @@ fn write_atomic_with(
     } else {
         check_portable_name(name)?;
     }
-    if is_reserved_index_path(rel) {
+    if is_reserved_index_path(rel) || is_reserved_or_prefix(rel) {
         return Err(FsError::ReservedPath(rel.to_string()));
     }
     let parent = open_parent(scope, &segs, rel)?;
@@ -112,18 +115,19 @@ fn write_atomic_with(
             use cap_fs_ext::MetadataExt;
             m.is_file().then(|| (m.dev(), m.ino()))
         };
-        let stat = |r: std::io::Result<cap_std::fs::Metadata>| match r {
-            Ok(m) => Ok(id_of(m)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(outside()),
+        // A link that cap-std cannot follow inside the world cannot reach the index, and the
+        // rename replaces the link itself, so any error on the followed stat means "no alias".
+        let followed = parent.metadata(name).ok().and_then(id_of);
+        let direct = match parent.symlink_metadata(name) {
+            Ok(m) => id_of(m),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(_) => return Err(outside()),
         };
-        let followed = stat(parent.metadata(name))?;
-        let direct = stat(parent.symlink_metadata(name))?;
         if followed.is_some_and(|i| ids.contains(&i)) || direct.is_some_and(|i| ids.contains(&i)) {
             return Err(FsError::ReservedPath(rel.to_string()));
         }
     }
-    if parent_is_purana(scope, &parent, rel)? && is_reserved_index_path(&format!(".purana/{name}"))
+    if is_reserved_index_path(&format!(".purana/{name}")) && parent_is_purana(scope, &parent, rel)?
     {
         return Err(FsError::ReservedPath(rel.to_string()));
     }
@@ -165,13 +169,13 @@ fn write_atomic_with(
         return Err(io(&e));
     }
 
-    // A failed folder fsync is an error although the new bytes are in place; the TypeScript
-    // adapter swallows it. The change API (journal, undo) must treat io.other here as "written,
-    // durability unknown".
+    // The folder fsync is best effort, as in adapter-node `fsyncDir`: the rename has landed, so
+    // every error here is ignored.
     if !cfg!(windows) {
-        faults.at(Step::FsyncDir).map_err(|e| io(&e))?;
-        let dir = parent.open(".").map_err(|e| io(&e))?;
-        dir.sync_all().map_err(|e| io(&e))?;
+        let _ = faults
+            .at(Step::FsyncDir)
+            .and_then(|()| parent.open("."))
+            .and_then(|d| d.sync_all());
     }
     Ok(())
 }
@@ -307,15 +311,34 @@ mod tests {
                 ..Test::default()
             };
             let r = write_atomic_with(&w.scope, "People/a.md", b"new", &faults);
-            if cfg!(windows) && step == Step::FsyncDir {
+            let got = std::fs::read(w.root.join("People/a.md")).unwrap();
+            if step == Step::FsyncDir {
                 r.unwrap();
+                assert_eq!(got, b"new");
             } else {
                 assert_eq!(code(r), "io.other", "{step:?}");
+                assert_eq!(got, b"old", "{step:?}");
             }
-            let got = std::fs::read(w.root.join("People/a.md")).unwrap();
-            assert!(got == b"old" || got == b"new", "{step:?}");
             assert_eq!(names(&w.root.join("People")), ["a.md"], "{step:?}");
         }
+    }
+
+    #[test]
+    fn steps_run_in_order() {
+        let w = world();
+        let faults = Test::default();
+        write_atomic_with(&w.scope, "a.md", b"x", &faults).unwrap();
+        let mut want = vec![
+            Step::Create,
+            Step::Write,
+            Step::FsyncFile,
+            Step::AfterParentResolved,
+            Step::Rename,
+        ];
+        if !cfg!(windows) {
+            want.push(Step::FsyncDir);
+        }
+        assert_eq!(*faults.seen.borrow(), want);
     }
 
     #[test]
@@ -325,6 +348,8 @@ mod tests {
         for (rel, want) in [
             (".purana/index.sqlite", "fs.reserved_path"),
             (".PURANA/INDEX.SQLITE", "fs.reserved_path"),
+            (".purana", "fs.reserved_path"),
+            (".PURANA", "fs.reserved_path"),
             ("Chapter 1.", "fs.unportable_name"),
             ("NUL.md", "fs.unportable_name"),
             ("a:b.md", "fs.unportable_name"),
@@ -368,16 +393,29 @@ mod tests {
         let w = world();
         let outside = w._tmp.path().join("outside.md");
         std::fs::write(&outside, b"outside").unwrap();
-        put(&w, "People/a.md", b"seed");
-        std::fs::remove_file(w.root.join("People/a.md")).unwrap();
-        std::os::unix::fs::symlink(&outside, w.root.join("People/a.md")).unwrap();
-        write_atomic(&w.scope, "People/a.md", b"new").unwrap();
-        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
-        assert_eq!(std::fs::read(w.root.join("People/a.md")).unwrap(), b"new");
-        assert!(
-            !std::fs::symlink_metadata(w.root.join("People/a.md"))
-                .unwrap()
-                .is_symlink()
+        put(&w, ".purana/index.sqlite", b"idx");
+        put(&w, "People/seed.md", b"seed");
+        let links = [
+            ("a.md", outside.clone()),
+            ("b.md", std::path::PathBuf::from("../../outside.md")),
+            ("c.md", std::path::PathBuf::from("c.md")),
+        ];
+        for (name, target) in links {
+            let rel = format!("People/{name}");
+            std::os::unix::fs::symlink(&target, w.root.join(&rel)).unwrap();
+            write_atomic(&w.scope, &rel, b"new").unwrap();
+            assert_eq!(std::fs::read(&outside).unwrap(), b"outside", "{name}");
+            assert_eq!(std::fs::read(w.root.join(&rel)).unwrap(), b"new", "{name}");
+            assert!(
+                !std::fs::symlink_metadata(w.root.join(&rel))
+                    .unwrap()
+                    .is_symlink(),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(w.root.join(".purana/index.sqlite")).unwrap(),
+            b"idx"
         );
     }
 
